@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createClient } from "redis";
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -22,20 +23,6 @@ const ACTIVATION_PORTAL_URL = TEST_MODE
   ? "https://dev.oportal.oasisomniverse.one/activate.html"
   : "https://oportal.oasisomniverse.one/activate.html";
 const ACTIVATION_TTL_SECONDS = 60 * 60 * 24 * 30;
-
-function randomPassword(length = 20) {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
-  let out = "";
-  for (let i = 0; i < length; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return out;
-}
-
-function randomUUID() {
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
-    const r = Math.random() * 16 | 0;
-    return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
-  });
-}
 
 async function resendWithRetry(payload, maxAttempts = 3) {
   let lastErr;
@@ -182,15 +169,15 @@ async function handleActivate(req, res) {
     return res.status(500).json({ error: "Corrupt activation record" });
   }
 
-  console.log('[activate] record email:', record.email, 'avatarId:', record.avatarId, 'username:', record.username, 'hasTempPassword:', !!record.tempPassword, 'hasVerificationToken:', !!record.verificationToken);
+  console.log('[activate] found issued activation record');
 
   if (record.email?.toLowerCase() !== email.toLowerCase()) {
     return res.status(403).json({ error: "Email does not match activation record" });
   }
 
-  const { username, tempPassword, verificationToken, avatarId } = record;
-  if (!username || !tempPassword || !verificationToken || !avatarId) {
-    console.log('[activate] incomplete record — username:', !!username, 'tempPassword:', !!tempPassword, 'verificationToken:', !!verificationToken, 'avatarId:', !!avatarId);
+  const { username, verificationToken, avatarId } = record;
+  if (!username || !verificationToken || !avatarId) {
+    console.log('[activate] incomplete activation record');
     return res.status(500).json({ error: "Incomplete activation record — please contact support" });
   }
 
@@ -310,18 +297,9 @@ async function handleResendActivation(req, res) {
   const username = avatar.username;
   if (!avatarId || !username) return res.status(500).json({ error: "Incomplete avatar record — please contact support." });
 
-  // Generate a new temp password and update the avatar
-  const tempPassword = randomPassword(20);
-  const updateRes = await fetch(`${OASIS_API_URL}/api/Avatar/update-by-id/${avatarId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${wizardJwt}` },
-    body: JSON.stringify({ password: tempPassword, confirmPassword: tempPassword })
-  });
-  if (!updateRes.ok) throw new Error(`Failed to reset temp password: HTTP ${updateRes.status}`);
-
-  // Store fresh activation record
+  // Resend only issues a challenge. The account password stays unchanged until activation.
   const activationKey = randomUUID();
-  const record = { email, username, avatarId, tempPassword, verificationToken: avatar.verificationToken || "", testMode: false, createdAt: Date.now() };
+  const record = { email, username, avatarId, verificationToken: avatar.verificationToken || "", testMode: TEST_MODE, createdAt: Date.now() };
   await redisClient.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
 
   // Build activation URL and resend email
