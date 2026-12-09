@@ -10,6 +10,16 @@ class FakeRedis {
   async incr(k) { const n = Number(this.m.get(k) || 0) + 1; this.m.set(k, String(n)); return n; }
   async decr(k) { const n = Number(this.m.get(k) || 0) - 1; this.m.set(k, String(n)); return n; }
   async del(k) { return this.m.delete(k) ? 1 : 0; }
+  // EVAL of the settlement compare-and-set script only.
+  async sendCommand(args) {
+    const [cmd, script, numKeys, key, expected, next] = args.map(String);
+    if (cmd !== 'EVAL' || numKeys !== '1' || script !== require('../lib/payments').COMPARE_AND_SET) {
+      throw new Error(`unsupported command: ${cmd}`);
+    }
+    if (this.m.get(key) !== expected) return 0;
+    this.m.set(key, next);
+    return 1;
+  }
 }
 
 function fakeRes() {
