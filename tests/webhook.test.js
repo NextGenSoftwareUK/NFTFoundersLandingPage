@@ -103,3 +103,43 @@ test('webhook does not settle an order for a payment that does not match it', as
   assert.equal(res.body.settled, false);
   assert.equal(JSON.parse(await redis.get('order:c1')).status, 'pending');
 });
+
+// The Vercel Node runtime reads the request body before the handler runs (to offer req.body) and then
+// replays it to the handler through read() and the 'data' and 'end' events only. This rebuilds that
+// replay (the restoreBody step of @vercel/node) over a request stream that has already been read.
+async function platformReadRequest(bytes, headers) {
+  const req = Object.assign(Readable.from([bytes]), { method: 'POST', headers });
+  const seen = [];
+  await new Promise((resolve, reject) => { req.on('data', (c) => seen.push(c)); req.on('end', resolve); req.on('error', reject); });
+  await new Promise((resolve) => setImmediate(resolve));
+  const { PassThrough } = require('node:stream');
+  const replay = new PassThrough();
+  const on = replay.on.bind(replay);
+  const originalOn = req.on.bind(req);
+  req.read = replay.read.bind(replay);
+  req.on = req.addListener = (name, cb) => (name === 'data' || name === 'end' ? on(name, cb) : originalOn(name, cb));
+  replay.write(Buffer.concat(seen));
+  replay.end();
+  return req;
+}
+
+test('webhook reads the body the platform replays after reading it first', async () => {
+  const bytes = Buffer.from(JSON.stringify(succeeded(H.intent())));
+  const req = await platformReadRequest(bytes, { 'content-type': 'application/json; charset=utf-8', 'stripe-signature': SECRET });
+  let received = null;
+  const recordingStripe = () => ({
+    webhooks: {
+      constructEvent(raw, sig, secret) {
+        received = Buffer.from(raw);
+        return createStripe().webhooks.constructEvent(raw, sig, secret);
+      }
+    }
+  });
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.cardOrder());
+  const res = H.fakeRes();
+  await webhook.createHandler({ env, getRedis: async () => redis, createStripe: recordingStripe })(req, res);
+  assert.ok(received && received.equals(bytes), 'the handler received the exact request bytes');
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.equal(JSON.parse(await redis.get('order:c1')).status, 'paid');
+});
