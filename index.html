@@ -3699,7 +3699,7 @@ async function connectOasisPhantom() {
 // ── SOL CHECKOUT ──
 // The order and the payment signature are kept in sessionStorage until the mint succeeds.
 const SOL_PAYMENT_KEY = 'oasis_sol_payment';
-const SOL_UNPAID_ORDER_MS = 10 * 60 * 1000; // an unpaid order is reused well inside its 15-minute server lifetime
+const SOL_UNPAID_ORDER_MS = 10 * 60 * 1000; // an unpaid order is reused well inside its 15-minute payment window
 const SOL_VERIFY_INTERVAL_MS = 3000;
 const SOL_VERIFY_ATTEMPTS = 30; // about 90 seconds
 

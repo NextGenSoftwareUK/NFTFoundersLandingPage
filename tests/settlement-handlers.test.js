@@ -513,6 +513,32 @@ for (const [kind, pay] of [['card', payCard], ['sol', paySol]]) {
   });
 }
 
+// ---- a SOL order outlives its price window, and the payment must fall inside the window ----
+
+const MINUTE_MS = 60 * 1000;
+const chainTimeIn = (ms) => Math.floor((Date.now() + ms) / 1000);
+
+test('sol: a payment sent inside the price window settles even when it is checked after the window', async () => {
+  const order = await newSolOrder();
+  world.chain.send('mainnet-beta', 'sig-in-window',
+    transfer({ lamports: order.lamports, memo: order.orderId, blockTime: chainTimeIn(14 * MINUTE_MS) }));
+  world.redis.advance(20 * MINUTE_MS); // the page asks again only after the window has closed
+  const res = await call(verifySol, { signature: 'sig-in-window', orderId: order.orderId });
+  assert.ok(settled(res), JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'paid');
+});
+
+test('sol: a payment made after the price window does not settle the order, and the order is kept', async () => {
+  const order = await newSolOrder();
+  world.chain.send('mainnet-beta', 'sig-late',
+    transfer({ lamports: order.lamports, memo: order.orderId, blockTime: chainTimeIn(16 * MINUTE_MS) }));
+  world.redis.advance(16 * MINUTE_MS);
+  const res = await call(verifySol, { signature: 'sig-late', orderId: order.orderId });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'pending');
+  assert.equal(await world.redis.get('sol_sig:sig-late'), null);
+});
+
 // ---- order details ----
 
 const storedOrders = () => [...world.redis.m.keys()].filter((k) => /(^|:)order:/.test(k));
