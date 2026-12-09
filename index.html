@@ -4242,7 +4242,7 @@ async function claimGiftFromModal() {
   try {
     let giftData = await post({});
     if (giftData.codeSent) {
-      const code = window.prompt('We emailed a one-time code to ' + email + '. Enter it here:');
+      const code = window.prompt('If ' + email + ' has a gift for this tier, we have emailed it a one-time code. Enter it here:');
       if (!code) { errEl.textContent = 'A code is required to claim the gift.'; errEl.style.display = 'block'; return; }
       giftData = await post({ code: code.trim() });
     }

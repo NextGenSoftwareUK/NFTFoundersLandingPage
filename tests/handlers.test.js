@@ -137,8 +137,9 @@ const setOverride = (world, meta, email = BUYER_EMAIL) => world.redis.set(`waitl
 const orderKeys = (world) => [...world.redis.m.keys()].filter((k) => /^order:[^:]+$/.test(k));
 
 async function claim(giftHandler, world, body) {
+  const before = world.mails.length;
   let res = await call(giftHandler, body);
-  if (res.body && res.body.codeSent) {
+  if (res.body && res.body.codeSent && world.mails.length > before) {
     const mail = world.mails[world.mails.length - 1];
     const code = /\b(\d{8})\b/.exec(JSON.stringify(mail.body))[1];
     res = await call(giftHandler, { ...body, code });
@@ -197,6 +198,43 @@ test('a wrong code does not create a gift order', async () => {
   await call(gift, giftBody);
   await call(gift, { ...giftBody, code: '00000000' });
   assert.equal(orderKeys(world).length, 0);
+});
+
+const answer = (res) => JSON.stringify([res.code, res.body]);
+
+test('a code request gets the same answer whether or not the email has a gift', async () => {
+  const { world, gift } = await giftSetup({ genesisPrice: 0 });
+  await setOverride(world, { genesisPrice: 100 }, 'discount@example.com');
+  await setOverride(world, { genesisPrice: 0 }, 'claimed@example.com');
+  await claim(gift, world, { ...giftBody, email: 'claimed@example.com' });
+  world.redis.m.delete('gift_code_sent:claimed@example.com');
+
+  const withGift = await call(gift, giftBody);
+  const without = await call(gift, { ...giftBody, email: 'nobody@example.com' });
+  const discounted = await call(gift, { ...giftBody, email: 'discount@example.com' });
+  const alreadyClaimed = await call(gift, { ...giftBody, email: 'claimed@example.com' });
+  assert.equal(answer(without), answer(withGift));
+  assert.equal(answer(discounted), answer(withGift));
+  assert.equal(answer(alreadyClaimed), answer(withGift));
+});
+
+test('a code check gets the same answer whether or not the email has a gift', async () => {
+  const { world, gift } = await giftSetup({ genesisPrice: 0 });
+  await call(gift, giftBody);
+  const wrongCode = await call(gift, { ...giftBody, code: '00000000' });
+  const noGift = await call(gift, { ...giftBody, email: 'nobody@example.com', code: '00000000' });
+  assert.equal(answer(noGift), answer(wrongCode));
+});
+
+test('codes for one email are limited per day', async () => {
+  const { world, gift } = await giftSetup({ genesisPrice: 0 });
+  const answers = [];
+  for (let i = 0; i < 12; i++) {
+    world.redis.m.delete(`gift_code_sent:${BUYER_EMAIL}`); // the one-minute spacing has passed
+    answers.push((await call(gift, giftBody)).code);
+  }
+  assert.ok(world.mails.length <= 10, `sent ${world.mails.length} codes`);
+  assert.equal(answers[answers.length - 1], 429);
 });
 
 test('the public config does not reveal whether an email has an override', async () => {
