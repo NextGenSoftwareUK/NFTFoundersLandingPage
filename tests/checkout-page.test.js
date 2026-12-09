@@ -219,3 +219,22 @@ test('after a successful mint the next purchase starts a new order', async () =>
   assert.equal(w.orders.length, 2);
   assert.deepEqual(mintedWith(w), [['order-1', 'sig-1'], ['order-2', 'sig-2']]);
 });
+
+// ---- the payment names its order ----
+
+test('the payment transaction transfers the order amount and names the order in one memo', async () => {
+  const w = makeWorld();
+  await openPage(w).click();
+  assert.equal(w.signed.length, 1);
+  const ixs = w.signed[0].instructions;
+  const transfers = ixs.filter((ix) => ix.transfer);
+  assert.equal(transfers.length, 1);
+  assert.equal(String(transfers[0].fromPubkey), BUYER);
+  assert.equal(String(transfers[0].toPubkey), TREASURY);
+  assert.equal(transfers[0].lamports, 1_000_000_000);
+  const memos = ixs.filter((ix) => !ix.transfer && String(ix.programId) === MEMO_PROGRAM);
+  assert.equal(memos.length, 1);
+  assert.ok(Array.isArray(memos[0].keys) && memos[0].keys.length === 0, 'the memo names no accounts');
+  assert.equal(new TextDecoder().decode(memos[0].data), 'order-1');
+  assert.equal(ixs.length, 2);
+});

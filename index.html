@@ -3764,13 +3764,22 @@ function clearSolPayment() {
   sessionStorage.removeItem(SOL_PAYMENT_KEY);
 }
 
+// The transfer plus one memo holding the order id. The server settles a payment only
+// for the order its memo names, and the payer's signature covers the memo.
+const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+
 function solPaymentTransaction(payer, payment) {
-  const { PublicKey, SystemProgram, Transaction } = solanaWeb3;
+  const { PublicKey, SystemProgram, Transaction, TransactionInstruction } = solanaWeb3;
   return new Transaction().add(
     SystemProgram.transfer({
       fromPubkey: payer,
       toPubkey: new PublicKey(payment.treasury),
       lamports: payment.lamports // amount fixed by the order
+    }),
+    new TransactionInstruction({
+      programId: new PublicKey(MEMO_PROGRAM_ID),
+      keys: [],
+      data: new TextEncoder().encode(payment.orderId)
     })
   );
 }

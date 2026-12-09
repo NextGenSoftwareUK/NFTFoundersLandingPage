@@ -35,14 +35,21 @@ function fakeConnection(txs, calls = []) {
   };
 }
 
-function transferTx({ source = BUYER, destination = TREASURY, lamports, blockTime = Math.floor(Date.now() / 1000) }) {
+const MEMO_PROGRAM = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+const memoIx = (text, programId = MEMO_PROGRAM) => ({ program: 'spl-memo', programId, parsed: text });
+
+// A parsed transfer. `memos` are the memo texts added as top-level instructions (default: the order id 'o1').
+function transferTx({ source = BUYER, destination = TREASURY, lamports, blockTime = Math.floor(Date.now() / 1000), memos = ['o1'] }) {
   return {
     blockTime,
     meta: { err: null, preBalances: [10_000_000_000, 5], postBalances: [9_000_000_000, 5 + lamports] },
     transaction: {
       message: {
         accountKeys: [{ pubkey: source }, { pubkey: destination }],
-        instructions: [{ program: 'system', parsed: { type: 'transfer', info: { source, destination, lamports } } }]
+        instructions: [
+          { program: 'system', parsed: { type: 'transfer', info: { source, destination, lamports } } },
+          ...memos.map((m) => memoIx(m))
+        ]
       }
     }
   };
@@ -69,4 +76,4 @@ const intent = (over = {}) => ({
   id: 'pi_1', status: 'succeeded', amount: 14900, currency: 'usd', metadata: { orderId: 'c1' }, ...over
 });
 
-module.exports = { FakeRedis, fakeRes, fakeConnection, transferTx, putOrder, solOrder, cardOrder, intent, TREASURY, BUYER, OTHER };
+module.exports = { FakeRedis, fakeRes, fakeConnection, transferTx, memoIx, putOrder, solOrder, cardOrder, intent, TREASURY, BUYER, OTHER, MEMO_PROGRAM };

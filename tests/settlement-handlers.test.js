@@ -408,6 +408,28 @@ test('sol: one transfer signature does not settle two orders', async () => {
   assert.equal(await orderStatus(second.orderId), 'pending');
 });
 
+test('sol: a second order naming the payer\'s wallet cannot claim the payer\'s transfer', async () => {
+  const payerOrder = await newSolOrder();
+  const secondOrder = await newSolOrder();   // same wallet and tier, opened by someone else
+  world.chain.send('mainnet-beta', 'sig-payer', transfer({ lamports: payerOrder.lamports, memo: payerOrder.orderId }));
+
+  const claim = await call(verifySol, { signature: 'sig-payer', orderId: secondOrder.orderId });
+  assert.equal(settled(claim), false, JSON.stringify(claim.body));
+  assert.equal(await orderStatus(secondOrder.orderId), 'pending');
+
+  const own = await call(verifySol, { signature: 'sig-payer', orderId: payerOrder.orderId });
+  assert.ok(settled(own), JSON.stringify(own.body));
+  assert.equal(await orderStatus(payerOrder.orderId), 'paid');
+});
+
+test('sol: a transfer without a memo naming the order does not settle it', async () => {
+  const order = await newSolOrder();
+  world.chain.send('mainnet-beta', 'sig-bare', transfer({ lamports: order.lamports }));
+  const res = await call(verifySol, { signature: 'sig-bare', orderId: order.orderId });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'pending');
+});
+
 // ---- (d) a card order is never settled by a SOL transfer ----
 
 test('sol: a zero-lamport transfer does not settle a card order', async () => {

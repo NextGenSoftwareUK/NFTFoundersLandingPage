@@ -95,15 +95,50 @@ test('card: a SOL order cannot be settled with a card payment', async () => {
 });
 
 test('sol: a signature pays one order only', async () => {
+  // The chain check is stubbed to pass for both orders, so the single-use record is what refuses the second.
   const redis = new H.FakeRedis();
   await H.putOrder(redis, H.solOrder());
   await H.putOrder(redis, H.solOrder({ orderId: 'o2' }));
-  const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 1_000_000_000 }) });
-  const a = await verifySolOrderPayment({ redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' });
+  const verify = async () => ({ ok: true });
+  const a = await verifySolOrderPayment({ redis, verify, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' });
   assert.equal(a.status, 200);
-  const b = await verifySolOrderPayment({ redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o2' });
+  const b = await verifySolOrderPayment({ redis, verify, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o2' });
   assert.equal(b.status, 409);
   assert.equal(JSON.parse(await redis.get('order:o2')).status, 'pending');
+});
+
+test('sol: the transfer must carry exactly one memo naming the order', async () => {
+  const base = { signature: 's1', expectedRecipient: H.TREASURY, expectedLamports: 5, expectedSender: H.BUYER, cluster: 'mainnet-beta' };
+  const check = (memos, expectedMemo) =>
+    verifySolPayment({ ...base, expectedMemo, connection: H.fakeConnection({ s1: H.transferTx({ lamports: 5, memos }) }) });
+  assert.equal((await check(['o1'], 'o1')).ok, true);
+  for (const memos of [[], ['o2'], ['o1', 'o1'], ['o1', 'o2'], [' o1'], ['O1']]) {
+    const r = await check(memos, 'o1');
+    assert.equal(r.ok, false, JSON.stringify(memos));
+  }
+  for (const expectedMemo of ['', undefined, null]) {
+    assert.equal((await check(['o1'], expectedMemo)).ok, false, String(expectedMemo));
+  }
+});
+
+test('sol: a memo from another memo program does not name the order', async () => {
+  const tx = H.transferTx({ lamports: 5, memos: [] });
+  tx.transaction.message.instructions.push(H.memoIx('o1', 'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo'));
+  const r = await verifySolPayment({
+    signature: 's1', expectedRecipient: H.TREASURY, expectedLamports: 5, expectedSender: H.BUYER, expectedMemo: 'o1',
+    cluster: 'mainnet-beta', connection: H.fakeConnection({ s1: tx })
+  });
+  assert.equal(r.ok, false);
+});
+
+test('sol: settlement checks the memo against the order id', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder({ orderId: 'o2' }));
+  const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 1_000_000_000, memos: ['o1'] }) });
+  const r = await verifySolOrderPayment({ redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o2' });
+  assert.equal(r.status, 400);
+  assert.equal(JSON.parse(await redis.get('order:o2')).status, 'pending');
+  assert.equal(await redis.get('sol_sig:s1'), null);
 });
 
 test('sol: the same order and signature is idempotent', async () => {
@@ -141,7 +176,7 @@ test('sol: a card order is not settled by a zero-lamport transfer', async () => 
 test('sol: a zero amount never verifies', async () => {
   const connection = H.fakeConnection({ s0: H.transferTx({ lamports: 0 }) });
   for (const expected of [0, null, undefined, 1.5]) {
-    const r = await verifySolPayment({ connection, signature: 's0', expectedRecipient: H.TREASURY, expectedLamports: expected, expectedSender: H.BUYER, cluster: 'mainnet-beta' });
+    const r = await verifySolPayment({ connection, signature: 's0', expectedRecipient: H.TREASURY, expectedLamports: expected, expectedSender: H.BUYER, expectedMemo: 'o1', cluster: 'mainnet-beta' });
     assert.equal(r.ok, false);
   }
 });
@@ -166,7 +201,7 @@ test('sol: a transfer not yet visible at finalized commitment gets a pending ans
 test('sol: transfers are read at finalized commitment and must follow the order', async () => {
   const calls = [];
   const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 5, blockTime: 1000 }) }, calls);
-  const r = await verifySolPayment({ connection, signature: 's1', expectedRecipient: H.TREASURY, expectedLamports: 5, expectedSender: H.BUYER, cluster: 'mainnet-beta', notBefore: Date.now() });
+  const r = await verifySolPayment({ connection, signature: 's1', expectedRecipient: H.TREASURY, expectedLamports: 5, expectedSender: H.BUYER, expectedMemo: 'o1', cluster: 'mainnet-beta', notBefore: Date.now() });
   assert.equal(r.ok, false);
   assert.equal(calls[0].opts.commitment, 'finalized');
 });
