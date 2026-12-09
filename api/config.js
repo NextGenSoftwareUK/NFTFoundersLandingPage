@@ -165,18 +165,7 @@ export default async function handler(req, res) {
 
   // ── Public GET ──
 
-  // ?email=... — return per-email price overrides (replaces /api/get-override)
-  if (req.query.email) {
-    const email = String(req.query.email).toLowerCase().trim();
-    if (!email.includes('@')) return res.status(400).json({ error: 'valid email required' });
-    const raw = await redis.get(`${P}waitlist:meta:${email}`);
-    if (!raw) return res.json({ overrides: null });
-    try {
-      const meta = JSON.parse(raw);
-      if (meta.expiresAt && meta.expiresAt < Date.now()) return res.json({ overrides: null });
-      return res.json({ overrides: meta });
-    } catch { return res.json({ overrides: null }); }
-  }
+  // Per-email override data is not served publicly; gifts are claimed through /api/gift-order.
 
   let mintCounts = { genesis: 0, core: 0, supporter: 0 };
   try {
