@@ -664,7 +664,7 @@ TEST_MODE=false
 | `api/lock-price.js` | Copy verbatim |
 | `api/notify.js` | Copy verbatim |
 | `lib/solPrice.js` | Copy verbatim |
-| `lib/rateLimit.js` | Copy verbatim |
+| `lib/rateLimit.js` | Removed: it was never used. For request limits, follow `lib/emailCode.js` |
 | `lib/verifySolTx.js` | Copy verbatim |
 | `img/nft-*.png` | Founders template defaults; creators upload their own |
 | `metadata/*.json` | Founders template defaults |
