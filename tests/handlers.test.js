@@ -287,3 +287,20 @@ test('resend-confirmation sends only to the order email', async () => {
   assert.equal(sent.length, 1);
   assert.equal(String(sent[0].body.to), BUYER_EMAIL);
 });
+
+test('resend-confirmation compares the secret in constant time', async () => {
+  setEnv({ EMAIL_QUEUE_SECRET: 's3cret' });
+  const world = makeWorld();
+  global.fetch = world.fetch;
+  const realCrypto = require('node:crypto');
+  let compared = 0;
+  world.stubs.crypto = { ...realCrypto, timingSafeEqual: (a, b) => { compared++; return realCrypto.timingSafeEqual(a, b); } };
+  await world.redis.set('order:m1', JSON.stringify({ orderId: 'm1', status: 'minted', tier: 'core', email: BUYER_EMAIL, mintTx: 'tx1' }));
+  const handler = world.handler('api/sendEmail.js');
+  const wrong = await call(handler, { action: 'resend-confirmation', orderId: 'm1', secret: 'a-much-longer-wrong-value' });
+  const right = await call(handler, { action: 'resend-confirmation', orderId: 'm1', secret: 's3cret' });
+  assert.equal(wrong.code, 401);
+  assert.equal(right.code, 200);
+  assert.ok(compared >= 2);
+  assert.equal(resendCalls(world).length, 1);
+});
