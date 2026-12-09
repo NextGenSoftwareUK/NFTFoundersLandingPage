@@ -4019,10 +4019,11 @@ async function mint(orderId, paymentSignature, wallet, email) {
     btn.innerHTML = '<span class="spinner"></span>MINTING ON-CHAIN...';
 
     console.log("calling oasis mint api...");
+    // The server builds the mint request from the paid order; only its id is sent.
     const res  = await fetch('/api/oasis', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload })
+      body: JSON.stringify({ orderId })
     });
 
     const data = await res.json();
