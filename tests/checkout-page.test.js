@@ -238,3 +238,22 @@ test('the payment transaction transfers the order amount and names the order in 
   assert.equal(new TextDecoder().decode(memos[0].data), 'order-1');
   assert.equal(ixs.length, 2);
 });
+
+// ---- the order is for the wallet that pays ----
+
+test('the page creates no order when the wallet field differs from the connected wallet', async () => {
+  const w = makeWorld();
+  const page = openPage(w, { field: SECOND_WALLET, connected: BUYER });
+  await page.click();
+  assert.equal(w.orders.length, 0);
+  assert.equal(w.signed.length, 0);
+  assert.equal(w.minted.length, 0);
+  assert.match(page.error(), /wallet/i);
+});
+
+test('the order names the connected wallet', async () => {
+  const w = makeWorld();
+  await openPage(w, { field: BUYER, connected: BUYER }).click();
+  assert.equal(w.orders.length, 1);
+  assert.equal(w.orders[0].wallet, BUYER);
+});

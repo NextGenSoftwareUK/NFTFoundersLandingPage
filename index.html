@@ -3896,6 +3896,11 @@ async function handleOasisMint() {
         throw new Error("Invalid Solana wallet");
       }
 
+      // The order names the paying wallet, so it must be the connected one.
+      if (wallet !== walletProvider.publicKey.toBase58()) {
+        throw new Error("The wallet address must be the connected Phantom wallet that pays. Reconnect, or correct the address, and try again.");
+      }
+
       const { Connection } = solanaWeb3;
       const connection = TEST_MODE
         ? new Connection('https://solana-devnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe')
