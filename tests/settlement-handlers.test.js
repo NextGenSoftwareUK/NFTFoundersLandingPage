@@ -43,8 +43,15 @@ const isPaidOrderWrite = (key, value) => {
 class MemoryRedis {
   constructor() {
     this.m = new Map();
+    this.expiresAt = new Map(); // key -> clock time in ms
+    this.clockOffset = 0;
     // Runs once, just before the next write that marks an order paid (it may throw or change the store).
     this.beforePaidWrite = null;
+  }
+  now() { return Date.now() + this.clockOffset; }
+  advance(ms) { this.clockOffset += ms; }
+  purge(k) {
+    if (this.expiresAt.has(k) && this.expiresAt.get(k) <= this.now()) { this.m.delete(k); this.expiresAt.delete(k); }
   }
   async takeHook(key, value) {
     if (this.beforePaidWrite && isPaidOrderWrite(key, value)) {
@@ -53,24 +60,36 @@ class MemoryRedis {
       await hook(key, this);
     }
   }
-  async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
+  async get(k) { this.purge(k); return this.m.has(k) ? this.m.get(k) : null; }
+  // Redis SET rules: EX sets an expiry, KEEPTTL keeps the current one, anything else clears it.
   async set(k, v, opts = {}) {
     await this.takeHook(k, String(v));
+    this.purge(k);
     if (opts && opts.NX && this.m.has(k)) return null;
     this.m.set(k, String(v));
+    if (opts && opts.EX) this.expiresAt.set(k, this.now() + opts.EX * 1000);
+    else if (!(opts && opts.KEEPTTL)) this.expiresAt.delete(k);
     return 'OK';
   }
-  async setEx(k, _ttl, v) { this.m.set(k, String(v)); return 'OK'; }
-  async del(k) { return this.m.delete(k) ? 1 : 0; }
+  async setEx(k, ttl, v) { return this.set(k, v, { EX: ttl }); }
+  async del(k) { this.expiresAt.delete(k); return this.m.delete(k) ? 1 : 0; }
+  async ttl(k) {
+    this.purge(k);
+    if (!this.m.has(k)) return -2;
+    return this.expiresAt.has(k) ? Math.ceil((this.expiresAt.get(k) - this.now()) / 1000) : -1;
+  }
   // EVAL of the compare-and-set script: replace the key only while it still holds the expected value.
+  // A SET inside a script follows the same rules, so the replaced key has no expiry.
   async sendCommand(args) {
     const [cmd, script, numKeys, key, expected, next] = args.map(String);
     if (cmd !== 'EVAL' || numKeys !== '1' || script !== compareAndSetScript()) {
       throw new Error(`unsupported command: ${cmd}`);
     }
     await this.takeHook(key, next);
+    this.purge(key);
     if (this.m.get(key) !== expected) return 0;
     this.m.set(key, next);
+    this.expiresAt.delete(key);
     return 1;
   }
 }
@@ -85,7 +104,8 @@ const redisClient = {
   set: (...a) => world.redis.set(...a),
   setEx: (...a) => world.redis.setEx(...a),
   del: (...a) => world.redis.del(...a),
-  sendCommand: (...a) => world.redis.sendCommand(...a)
+  sendCommand: (...a) => world.redis.sendCommand(...a),
+  ttl: (...a) => world.redis.ttl(...a)
 };
 const fakeRedisModule = { createClient: () => redisClient };
 
@@ -429,6 +449,69 @@ test('sol: a transfer without a memo naming the order does not settle it', async
   assert.equal(settled(res), false, JSON.stringify(res.body));
   assert.equal(await orderStatus(order.orderId), 'pending');
 });
+
+// ---- pending to paid is one step, and a paid order is kept ----
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const failNextPaidWrite = () => { world.redis.beforePaidWrite = () => { throw new Error('connection reset'); }; };
+// The mint step starts on this order between settlement reading it and writing it back.
+const startMintBeforePaidWrite = () => {
+  world.redis.beforePaidWrite = (key, store) => {
+    const order = JSON.parse(store.m.get(key));
+    store.m.set(key, JSON.stringify({ ...order, status: 'minting' }));
+  };
+};
+
+async function payCard() {
+  const order = await newCardOrder();
+  world.stripe.pay(order.paymentIntentId);
+  return { order, verify: () => call(verifyCard, { paymentIntentId: order.paymentIntentId, orderId: order.orderId }) };
+}
+
+async function paySol() {
+  const order = await newSolOrder();
+  world.chain.send('mainnet-beta', 'sig-paid', transfer({ lamports: order.lamports, memo: order.orderId }));
+  return { order, verify: () => call(verifySol, { signature: 'sig-paid', orderId: order.orderId }) };
+}
+
+for (const [kind, pay] of [['card', payCard], ['sol', paySol]]) {
+  test(`${kind}: when storing the paid order fails, the retry stores it as paid`, async () => {
+    const { order, verify } = await pay();
+    failNextPaidWrite();
+    const first = await verify();
+    assert.equal(first.statusCode, 500, JSON.stringify(first.body));
+    assert.equal(await orderStatus(order.orderId), 'pending');
+
+    const retry = await verify();
+    assert.ok(settled(retry), JSON.stringify(retry.body));
+    assert.equal(await orderStatus(order.orderId), 'paid');
+  });
+
+  test(`${kind}: a paid order has no expiry, whether settled at once or on a retry`, async () => {
+    const once = await pay();
+    assert.ok(settled(await once.verify()));
+    assert.equal(await world.redis.ttl(`order:${once.order.orderId}`), -1);
+
+    world.redis = new MemoryRedis();
+    world.redis.m.set('sol:price:usd', '149');
+    const retried = await pay();
+    failNextPaidWrite();
+    await retried.verify();
+    assert.ok(settled(await retried.verify()));
+    assert.equal(await world.redis.ttl(`order:${retried.order.orderId}`), -1);
+
+    world.redis.advance(2 * DAY_MS);
+    assert.equal(await orderStatus(retried.order.orderId), 'paid');
+  });
+
+  test(`${kind}: settlement does not move an order back from minting to paid`, async () => {
+    const { order, verify } = await pay();
+    startMintBeforePaidWrite();
+    const res = await verify();
+    assert.ok(settled(res), JSON.stringify(res.body));
+    assert.equal(await orderStatus(order.orderId), 'minting');
+  });
+}
 
 // ---- (d) a card order is never settled by a SOL transfer ----
 
