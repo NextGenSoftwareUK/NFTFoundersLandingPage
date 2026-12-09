@@ -257,3 +257,38 @@ test('the order names the connected wallet', async () => {
   assert.equal(w.orders.length, 1);
   assert.equal(w.orders[0].wallet, BUYER);
 });
+
+// ---- the success message shows the email and chain name as text ----
+
+async function runMint({ email, label }) {
+  const shown = [];
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    document: { getElementById: () => makeElement() },
+    TIERS: { supporter: { title: 'Supporter', badge: 'SUPPORTER' } },
+    OASIS_CHAINS: { SolanaOASIS: { label, onChain: { value: 3, name: 'SolanaOASIS' }, nftStd: { value: 2, name: 'SPL' } } },
+    TEST_MODE: false,
+    currentTier: 'supporter',
+    currentOasisChain: 'SolanaOASIS',
+    setOasisStatus() {},
+    closeModal() {},
+    showSuccess: async (kind, txHash, extra) => { shown.push(extra); },
+    fetch: async () => reply(200, { result: { result: { web3NFTs: [{ mintTransactionHash: 'MintTx' + '9'.repeat(40) }] } } })
+  };
+  vm.createContext(ctx);
+  vm.runInContext(pageFunction('escapeHtml') + pageFunction('mint'), ctx, { filename: 'index.html' });
+  const ok = await ctx.mint('order-1', 'sig-1', BUYER, email);
+  return { ok, shown };
+}
+
+test('the mint success line shows the email and chain name as text', async () => {
+  const { ok, shown } = await runMint({ email: "o'neil<img src=x>@example.com", label: 'Solana <b>SPL</b>' });
+  assert.equal(ok, true);
+  assert.equal(shown.length, 1);
+  const line = shown[0].txLine;
+  assert.ok(!line.includes('<img'), line);
+  assert.ok(!line.includes('<b>'), line);
+  assert.ok(line.includes('o&#39;neil&lt;img src=x&gt;@example.com'), line);
+  assert.ok(line.includes('Solana &lt;b&gt;SPL&lt;/b&gt;'), line);
+  assert.ok(line.includes('<a href="https://explorer.solana.com/tx/MintTx'), 'the explorer link is kept');
+});

@@ -4132,7 +4132,7 @@ async function mint(orderId, paymentSignature, wallet, email) {
     await showSuccess('oasis', txHash, {
       email,
       chain: chain.label,
-      txLine: `🌀 Minted via OASIS · ${chain.label}${txLine}<br>📧 Confirmation: ${email}`,
+      txLine: `🌀 Minted via OASIS · ${escapeHtml(chain.label)}${txLine}<br>📧 Confirmation: ${escapeHtml(email)}`,
       activationUrl: data.activationUrl || null,
       activationLabel: data.activationLabel || null,
       earlyBird: data.earlyBird || false
