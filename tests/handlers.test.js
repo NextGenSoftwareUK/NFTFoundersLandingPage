@@ -130,6 +130,16 @@ test('a minted order cannot mint again', async () => {
   assert.equal(world.mints.length, 1);
 });
 
+// The admin dashboard and the maintenance scripts read every key under order:* as an order.
+test('minting leaves only orders under the order: keys', async () => {
+  const { world, oasis } = await setup(paidOrder());
+  await call(oasis, { orderId: 'o1' });
+  for (const k of [...world.redis.m.keys()].filter((key) => key.startsWith('order:'))) {
+    const v = JSON.parse(world.redis.m.get(k));
+    assert.ok(v && typeof v === 'object' && v.orderId, `${k} is not an order`);
+  }
+});
+
 // ---- gift orders ----
 
 const BUYER_EMAIL = 'friend@example.com';
