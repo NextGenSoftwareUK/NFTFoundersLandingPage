@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/oasis.js": {
+      "maxDuration": 360
+    }
+  },
   "crons": [
     {
       "path": "/api/sendEmail",

@@ -2,7 +2,7 @@
 // Expiries are recorded (not enforced) by Redis rules: EX sets one, KEEPTTL keeps it,
 // any other SET (also inside a script) clears it.
 class FakeRedis {
-  constructor() { this.m = new Map(); this.ttls = new Map(); }
+  constructor() { this.m = new Map(); this.ttls = new Map(); this.sets = new Map(); this.isOpen = true; this.scanCalls = 0; }
   async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
   async set(k, v, opts = {}) {
     if (opts.NX && this.m.has(k)) return null;
@@ -15,10 +15,30 @@ class FakeRedis {
   async decr(k) { const n = Number(this.m.get(k) || 0) - 1; this.m.set(k, String(n)); return n; }
   async expire(k, seconds) { if (!this.m.has(k)) return 0; this.ttls.set(k, seconds); return 1; }
   async ttl(k) { return this.m.has(k) ? (this.ttls.has(k) ? this.ttls.get(k) : -1) : -2; }
-  async sIsMember() { return false; }
+  async sIsMember(k, v) { return !!(this.sets.get(k) && this.sets.get(k).has(v)); }
+  async sAdd(k, v) { const s = this.sets.get(k) || new Set(); [].concat(v).forEach((x) => s.add(x)); this.sets.set(k, s); return 1; }
+  async sRem(k, v) { const s = this.sets.get(k); return s && s.delete(v) ? 1 : 0; }
+  async sMembers(k) { return [...(this.sets.get(k) || [])]; }
+  async sCard(k) { return (this.sets.get(k) || new Set()).size; }
+  async mGet(keys) { return keys.map((k) => (this.m.has(k) ? this.m.get(k) : null)); }
+  async keys() { throw new Error('KEYS is not used: scan instead'); }
+  // SCAN returns a page of at most COUNT keys and the cursor for the next one ('0' at the end).
+  async scan(cursor, opts = {}) {
+    this.scanCalls++;
+    const escaped = String(opts.MATCH || '*').split('*').map((part) => part.replace(/[^a-zA-Z0-9:_-]/g, '\\$&')).join('.*');
+    const re = new RegExp('^' + escaped + '$');
+    const all = [...this.m.keys()].filter((k) => re.test(k));
+    const start = Number(cursor) || 0;
+    const next = start + (opts.COUNT || 10);
+    return { cursor: next >= all.length ? '0' : String(next), keys: all.slice(start, next) };
+  }
   async connect() {}
   on() {}
-  async del(k) { this.ttls.delete(k); return this.m.delete(k) ? 1 : 0; }
+  async del(k) {
+    let n = 0;
+    for (const key of [].concat(k)) { this.ttls.delete(key); if (this.m.delete(key)) n++; }
+    return n;
+  }
   // EVAL of the settlement compare-and-set script only.
   async sendCommand(args) {
     const [cmd, script, numKeys, key, expected, next] = args.map(String);

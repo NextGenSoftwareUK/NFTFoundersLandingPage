@@ -430,7 +430,7 @@ body.test-mode-on .test-chain-note{display:block}
 .chain-switch-btn{width:100%;padding:11px;background:rgba(0,229,255,.07);border:1px solid rgba(0,229,255,.2);border-radius:9px;color:var(--cyan);font-family:'Orbitron',sans-serif;font-size:12px;font-weight:600;letter-spacing:.1em;cursor:pointer;transition:background .2s,border-color .2s;margin-bottom:14px;display:flex;align-items:center;justify-content:center;gap:8px}
 .chain-switch-btn:hover{background:rgba(0,229,255,.13);border-color:rgba(0,229,255,.35)}
 .chain-switch-btn.done{border-color:rgba(0,224,122,.4);color:var(--green);background:rgba(0,224,122,.06)}
-#connectSolBtn.done{border-color:rgba(153,69,255,.5);color:#c77dff;background:rgba(153,69,255,.08)}
+#connectStripeSolBtn.done{border-color:rgba(153,69,255,.5);color:#c77dff;background:rgba(153,69,255,.08)}
 .qr-panel{text-align:center}
 .qr-wrap{display:inline-block;background:#fff;padding:12px;border-radius:10px;margin:12px auto 16px}
 .qr-wrap canvas,.qr-wrap img{display:block}
@@ -1845,7 +1845,6 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
       <!-- payment method tabs -->
       <div class="pay-tabs">
         <button class="pay-tab active" id="tabCard"   onclick="switchTab('card')">💳 Card</button>
-        <button style="display:none;" class="pay-tab"        id="tabCrypto" onclick="switchTab('crypto')">🔗 Crypto</button>
         <button class="pay-tab"        id="tabOasis"  onclick="switchTab('oasis')">🌀 OASIS</button>
       </div>
 
@@ -1855,6 +1854,18 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
         <div style="font-family:'Share Tech Mono',monospace;font-size:11px;color:#a8ffc0;margin-bottom:12px;">Enter your email and wallet above, then claim. We email a one-time code to confirm the address.</div>
         <button id="giftBannerBtn" onclick="claimGiftFromModal()" style="background:linear-gradient(135deg,#005520,#00aa36);border:none;border-radius:8px;padding:11px 28px;color:#fff;font-family:'Orbitron',sans-serif;font-size:12px;font-weight:700;letter-spacing:.12em;cursor:pointer;transition:opacity .2s;">🎁 CLAIM GIFT</button>
         <div id="giftBannerError" style="display:none;margin-top:10px;color:#ff4444;font-family:'Share Tech Mono',monospace;font-size:12px;font-weight:700;"></div>
+      </div>
+
+      <!-- Discount code: the price for an email applies only to an order that carries the code emailed to it -->
+      <div id="discountBox" style="background:rgba(255,179,0,.07);border:1px solid rgba(255,179,0,.3);border-radius:10px;padding:13px 18px;margin-bottom:14px;text-align:center;">
+        <div style="font-family:'Orbitron',sans-serif;font-size:13px;font-weight:700;color:#ffb300;letter-spacing:.1em;margin-bottom:4px;">⚡ HAVE A DISCOUNT?</div>
+        <div style="font-family:'Share Tech Mono',monospace;font-size:11px;color:#e6c46a;margin-bottom:10px;">Enter your email below, then request a code. We email a one-time code that unlocks your price.</div>
+        <button id="discountRequestBtn" onclick="requestDiscountCode()" style="background:rgba(255,179,0,.15);border:1px solid rgba(255,179,0,.5);border-radius:8px;padding:9px 18px;color:#ffb300;font-family:'Orbitron',sans-serif;font-size:11px;font-weight:700;letter-spacing:.1em;cursor:pointer;">EMAIL ME A CODE</button>
+        <div style="margin-top:10px;display:flex;gap:8px;justify-content:center;">
+          <input class="form-input" id="discountCodeInput" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="8-digit code" style="max-width:170px;text-align:center;">
+          <button id="discountApplyBtn" onclick="applyDiscountCode()" style="background:rgba(255,179,0,.15);border:1px solid rgba(255,179,0,.5);border-radius:8px;padding:9px 18px;color:#ffb300;font-family:'Orbitron',sans-serif;font-size:11px;font-weight:700;letter-spacing:.1em;cursor:pointer;">APPLY</button>
+        </div>
+        <div id="discountMsg" style="display:none;margin-top:10px;font-family:'Share Tech Mono',monospace;font-size:12px;font-weight:700;"></div>
       </div>
 
       <!-- ══ FIAT PANEL ══ -->
@@ -2010,93 +2021,6 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
         <!-- Error — always visible regardless of card section visibility -->
         <div id="stripe-card-errors" style="text-align:center;"></div>
       </div>
-
-      <!-- ══ CRYPTO PANEL ══ -->
-      <div class="pay-panel" style="display:none;" id="panelCrypto">
-        <!-- Test mode note -->
-        <div class="test-chain-note" id="cryptoTestNote">🧪 TESTNET — MetaMask will be asked to switch to the testnet version of each chain. No real funds involved.</div>
-        <!-- coin selector -->
-        <div style="font-size:12px;letter-spacing:.12em;color:#a8bfd8;margin-bottom:10px;font-family:'Share Tech Mono',monospace">SELECT CURRENCY</div>
-        <div class="coin-grid" id="coinGrid">
-          <div class="coin-btn active" data-coin="ETH"  onclick="selectCoin(this)"><div class="coin-icon">⟠</div><div class="coin-label">ETH</div><div class="coin-sub">Ethereum</div></div>
-          <div class="coin-btn"        data-coin="BNB"  onclick="selectCoin(this)"><div class="coin-icon">🟡</div><div class="coin-label">BNB</div><div class="coin-sub">BNB Chain</div></div>
-          <div class="coin-btn"        data-coin="MATIC" onclick="selectCoin(this)"><div class="coin-icon">🔷</div><div class="coin-label">POL</div><div class="coin-sub">Polygon</div></div>
-          <div class="coin-btn"        data-coin="USDT_ETH" onclick="selectCoin(this)"><div class="coin-icon">₮</div><div class="coin-label">USDT</div><div class="coin-sub">ERC-20</div></div>
-          <div class="coin-btn"        data-coin="USDT_BNB" onclick="selectCoin(this)"><div class="coin-icon">₮</div><div class="coin-label">USDT</div><div class="coin-sub">BEP-20</div></div>
-          <div class="coin-btn"        data-coin="USDT_POL" onclick="selectCoin(this)"><div class="coin-icon">₮</div><div class="coin-label">USDT</div><div class="coin-sub">Polygon</div></div>
-          <div class="coin-btn"        data-coin="BTC"  onclick="selectCoin(this)"><div class="coin-icon">₿</div><div class="coin-label">BTC</div><div class="coin-sub">Bitcoin</div></div>
-          <div class="coin-btn"        data-coin="SOL"  onclick="selectCoin(this)"><div class="coin-icon">◎</div><div class="coin-label">SOL</div><div class="coin-sub">Solana</div></div>
-        </div>
-
-        <!-- EVM sub-panel (ETH / BNB / MATIC / USDT variants) -->
-        <div class="chain-panel" id="evmPanel">
-          <div class="net-warn" id="netWarn"></div>
-          <div class="wallet-row">
-            <div class="wallet-dot" id="wDot"></div>
-            <span class="wallet-addr" id="wAddr">No wallet connected</span>
-            <span class="wallet-chain-tag" id="wChain"></span>
-          </div>
-          <button class="chain-switch-btn" id="connectEvmBtn" onclick="connectEVM()">
-            <span id="connectEvmInner">🦊 Connect MetaMask</span>
-          </button>
-          <div class="form-group" style="margin-top:12px">
-            <label class="form-label">📧 EMAIL FOR UPDATES <span style="color:#a8bfd8;font-size:10px">(OPTIONAL)</span></label>
-            <input class="form-input" id="evmEmail" type="email" placeholder="you@example.com">
-          </div>
-          <div class="price-row">
-            <span class="price-label">TOTAL DUE</span>
-            <span class="price-value" id="evmPrice" style="color:var(--cyan)"></span>
-          </div>
-          <button class="confirm-btn" id="evmConfirm" style="background:linear-gradient(135deg,#007acc,#00e5ff);color:#000a1a;" onclick="handleEVMPayment()" disabled>⚡ CONFIRM MINT</button>
-          <div class="field-error" id="evmError"></div>
-        </div>
-
-        <!-- SOL wallet sub-panel (Phantom) -->
-        <div class="chain-panel" id="solPanel" style="display:none">
-          <div class="wallet-row">
-            <div class="wallet-dot" id="solDot"></div>
-            <span class="wallet-addr" id="solAddr">No wallet connected</span>
-            <span class="wallet-chain-tag" id="solNet"></span>
-          </div>
-          <button class="chain-switch-btn" id="connectSolBtn" onclick="connectPhantom()">
-            <span id="connectSolInner">👻 Connect Phantom</span>
-          </button>
-          <div class="net-warn" id="solNetWarn"></div>
-          <div class="form-group" style="margin-top:12px">
-            <label class="form-label">📧 EMAIL FOR UPDATES <span style="color:#a8bfd8;font-size:10px">(OPTIONAL)</span></label>
-            <input class="form-input" id="solEmail" type="email" placeholder="you@example.com">
-          </div>
-          <div class="price-row">
-            <span class="price-label">TOTAL DUE</span>
-            <span class="price-value" id="solPrice" style="color:var(--cyan)"></span>
-          </div>
-          <button class="confirm-btn" id="solConfirm" style="background:linear-gradient(135deg,#3b006e,#9945ff,#c77dff);color:#fff;" onclick="handleSOLPayment()" disabled>◎ CONFIRM MINT</button>
-          <div class="field-error" id="solError"></div>
-        </div>
-
-        <!-- QR sub-panel (BTC only) -->
-        <div class="chain-panel" id="qrPanel" style="display:none">
-          <div class="qr-panel">
-            <div style="font-size:13px;color:#a8bfd8;font-family:'Share Tech Mono',monospace;margin-bottom:10px" id="qrLabel">Send exact amount to this address:</div>
-            <div class="qr-wrap" id="qrWrap"></div>
-            <div class="addr-copy-row">
-              <input type="text" id="qrAddrInput" readonly>
-              <button class="copy-btn" id="copyAddrBtn" onclick="copyAddr()">COPY</button>
-            </div>
-            <div class="qr-note" id="qrNote"></div>
-          </div>
-          <div class="form-group" style="margin-top:12px">
-            <label class="form-label">📧 EMAIL FOR UPDATES <span style="color:#a8bfd8;font-size:10px">(OPTIONAL)</span></label>
-            <input class="form-input" id="btcEmail" type="email" placeholder="you@example.com">
-          </div>
-          <div class="price-row">
-            <span class="price-label">EXACT AMOUNT</span>
-            <span class="price-value" id="qrPrice" style="color:var(--cyan)"></span>
-          </div>
-          <button class="confirm-btn" style="background:linear-gradient(135deg,#1a7a4a,#00e07a);color:#000a14;" onclick="handleQRConfirm()">✓ I'VE SENT THE PAYMENT</button>
-        </div>
-
-      </div><!-- /panelCrypto -->
 
       <!-- ══ OASIS PANEL ══ -->
       <div class="pay-panel" id="panelOasis">
@@ -2267,7 +2191,8 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
   let MINT_OPEN = false;
   let evmAddress = null;
   let giftOverridePrice = null; // null = no override, 0 = free, >0 = custom USD price
-  let _fiatSession = null; // { clientSecret, orderId } — reused across retries within same modal open
+  let _fiatSession = null; // { clientSecret, orderId, tier, wallet, email, paymentIntentId } — reused across retries; once paid it is also kept in sessionStorage
+  let discountState = null; // { email, tier, code, priceUSD } once the emailed discount code is accepted
 
   async function loadConfig() {
     const r = await fetch('/api/config');
@@ -2278,10 +2203,7 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
     MINT_OPEN = data.mintOpen === true;
     CFG = {
       stripePk:      data.stripePk,
-      evmReceiver:   data.evmReceiver,
-      btcAddr:       data.btcAddr,
       solAddr:       data.solAddr,
-      usdtContracts: data.usdtContracts,
       mintCounts:    data.mintCounts || {},
     };
     OASIS_CFG = data.oasis;
@@ -2340,11 +2262,6 @@ const EVM_CHAINS_TESTNET = {
 
 const EVM_CHAINS = TEST_MODE ? EVM_CHAINS_TESTNET : EVM_CHAINS_MAINNET;
 
-const ERC20_ABI = [
-  'function transfer(address to, uint256 amount) returns (bool)',
-  'function decimals() view returns (uint8)',
-];
-
 const TIERS = {
   genesis: {
     badge:'TIER 1 · GENESIS', title:'Genesis Founder NFT', supply:'20 ONLY',
@@ -2375,13 +2292,8 @@ const TIERS = {
   }
 };
 
-const COIN_DISPLAY = {
-  ETH:'ETH', BNB:'BNB', MATIC:'POL', USDT_ETH:'USDT (ERC-20)', USDT_BNB:'USDT (BEP-20)', USDT_POL:'USDT (Polygon)', BTC:'BTC', SOL:'SOL'
-};
-
 // ── STATE ──
 let currentTier = 'genesis';
-let currentCoin = 'ETH';
 let stripe = null, cardElement = null, stripeReady = false;
 let evmProvider = null, evmSigner = null, walletConnected = false;
 
@@ -2442,8 +2354,8 @@ function openModal(tier) {
     return;
   }
   currentTier = tier;
-  // A paid card order that has not minted yet is kept for its tier, so reopening does not pay again.
-  if (!(_fiatSession && _fiatSession.paymentIntentId && _fiatSession.tier === tier)) _fiatSession = null;
+  // A paid card order that has not minted yet is kept (also across a reload), so reopening does not pay again.
+  if (!(_fiatSession && _fiatSession.paymentIntentId)) _fiatSession = loadFiatSession();
   const t = TIERS[tier];
   document.getElementById('modalBadge').textContent  = t.badge;
   document.getElementById('modalBadge').style.cssText = t.badgeStyle;
@@ -2458,10 +2370,7 @@ function openModal(tier) {
   document.getElementById('fiatConfirm').textContent = '🔒 CONFIRM MINT';
   // reset to first tab + coin
   switchTab('card');
-  selectCoinByKey('ETH');
   document.getElementById('stripe-card-errors').textContent = '';
-  document.getElementById('evmError').textContent = '';
-  document.getElementById('solError').textContent = '';
   document.getElementById('oasisError').textContent = '';
   document.getElementById('oasisError').style.display = "none";
 
@@ -2486,7 +2395,14 @@ function openModal(tier) {
 
   // Re-check override for already-entered email (tier may have changed)
   giftOverridePrice = null;
+  discountState = null;
+  resetDiscountBox();
   updateGiftUI(null);
+  if (_fiatSession && _fiatSession.paymentIntentId) {
+    document.getElementById('stripe-card-errors').textContent = _fiatSession.tier === tier
+      ? 'Your card payment went through but is not minted yet. Click CONFIRM MINT to finish; you will not be charged again.'
+      : `Your card payment for the ${_fiatSession.tier} tier went through but is not minted yet. Select that tier and click CONFIRM MINT to finish it.`;
+  }
   const existingEmail = document.getElementById('cardEmail').value.trim();
   if (existingEmail) checkEmailOverride(existingEmail);
 }
@@ -2498,42 +2414,11 @@ function closeModal() {
 
 // ── TABS ──
 function switchTab(tab) {
-  ['card','crypto','oasis'].forEach(p => {
+  ['card','oasis'].forEach(p => {
     document.getElementById('panel'+p.charAt(0).toUpperCase()+p.slice(1)).classList.toggle('active', p===tab);
     document.getElementById('tab'+p.charAt(0).toUpperCase()+p.slice(1)).classList.toggle('active', p===tab);
   });
   if (tab === 'oasis') updateOasisPrice();
-}
-
-// ── COIN SELECTION ──
-function selectCoin(el) {
-  selectCoinByKey(el.dataset.coin);
-}
-
-function selectCoinByKey(coin) {
-  currentCoin = coin;
-  document.querySelectorAll('.coin-btn').forEach(b => b.classList.toggle('active', b.dataset.coin === coin));
-  const amt = TIERS[currentTier].prices[coin];
-  const label = COIN_DISPLAY[coin];
-  const isBTC = (coin === 'BTC');
-  const isSOL = (coin === 'SOL');
-  const isEVM = !isBTC && !isSOL;
-
-  document.getElementById('evmPanel').style.display = isEVM ? 'block' : 'none';
-  document.getElementById('solPanel').style.display = isSOL ? 'block' : 'none';
-  document.getElementById('qrPanel').style.display  = isBTC ? 'block' : 'none';
-
-  if (isBTC) {
-    renderQR(coin, amt, label);
-  } else if (isSOL) {
-    document.getElementById('solPrice').textContent = `${amt} ${label}`;
-    document.getElementById('solConfirm').disabled = !solConnected;
-    updateSolNetWarn();
-  } else {
-    document.getElementById('evmPrice').textContent = `${amt} ${label}`;
-    if (walletConnected) checkAndWarnChain();
-    document.getElementById('evmConfirm').disabled = !walletConnected;
-  }
 }
 
 // ── EVM CONNECT ──
@@ -2547,9 +2432,10 @@ function getEthereumProvider() {
 }
 
 async function connectEVM() {
-  const errEl = document.getElementById('evmError');
-  const btnInner = document.getElementById('connectEvmInner');
+  const errEl = walletErrorEl();
+  const btnInner = document.getElementById('oasisEvmInner');
   errEl.textContent = '';
+  errEl.style.display = 'block';
   btnInner.innerHTML = '<span class="spinner"></span>Connecting...';
 
   // If opened as a local file, MetaMask cannot inject into file:// pages
@@ -2572,18 +2458,16 @@ async function connectEVM() {
     evmSigner   = await evmProvider.getSigner();
     walletConnected = true;
     evmAddress = accounts[0];
-    const network = await evmProvider.getNetwork();
-    setWalletUI(accounts[0], network);
 
 ethereum.on('accountsChanged', a => {
   if (a[0]) {
     evmAddress = a[0]; 
     evmProvider.getSigner().then(s => { evmSigner = s });
-    setWalletUI(a[0], null);
     updateOasisWalletUI();
   } else {
     evmAddress = null;
-    resetWalletUI();
+    walletConnected = false;
+    evmSigner = null;
     updateOasisWalletUI();
   }
 });
@@ -2595,140 +2479,6 @@ ethereum.on('accountsChanged', a => {
   }
 
   updateOasisWalletUI();
-}
-
-function setWalletUI(addr, network) {
-  document.getElementById('wDot').classList.add('on');
-  const addrEl = document.getElementById('wAddr');
-  addrEl.classList.add('connected');
-  addrEl.textContent = addr.slice(0,6)+'···'+addr.slice(-4);
-  if (network) {
-    const cid = Number(network.chainId);
-    const names={1:'Ethereum',56:'BNB Chain',137:'Polygon',11155111:'Sepolia'};
-    document.getElementById('wChain').textContent = names[cid]||'Chain '+cid;
-  }
-  const btn = document.getElementById('connectEvmBtn');
-  btn.classList.add('done');
-  document.getElementById('connectEvmInner').textContent = '✓ Wallet Connected';
-  document.getElementById('evmConfirm').disabled = false;
-  checkAndWarnChain();
-}
-
-function resetWalletUI() {
-  walletConnected = false; evmSigner = null;
-  document.getElementById('wDot').classList.remove('on');
-  document.getElementById('wAddr').classList.remove('connected');
-  document.getElementById('wAddr').textContent = 'No wallet connected';
-  document.getElementById('wChain').textContent = '';
-  document.getElementById('connectEvmBtn').classList.remove('done');
-  document.getElementById('connectEvmInner').textContent = '🦊 Connect MetaMask';
-  document.getElementById('evmConfirm').disabled = true;
-}
-
-async function checkAndWarnChain() {
-  if (!evmProvider) return;
-  const network = await evmProvider.getNetwork();
-  const cid = Number(network.chainId);
-  // Mainnet IDs: ETH=1, BNB=56, MATIC=137
-  // Testnet IDs: Sepolia=11155111(0xaa36a7), BNB testnet=97(0x61), Amoy=80002(0x13882)
-  const chainMap = TEST_MODE
-    ? { ETH:[11155111], BNB:[97], MATIC:[80002], USDT_ETH:[11155111], USDT_BNB:[97], USDT_POL:[80002] }
-    : { ETH:[1,11155111], BNB:[56], MATIC:[137], USDT_ETH:[1,11155111], USDT_BNB:[56], USDT_POL:[137] };
-  const allowed = chainMap[currentCoin] || [1];
-  const warn = document.getElementById('netWarn');
-  const chainNames = TEST_MODE
-    ? { ETH:'Sepolia Testnet', BNB:'BNB Testnet', MATIC:'Polygon Amoy', USDT_ETH:'Sepolia Testnet', USDT_BNB:'BNB Testnet', USDT_POL:'Polygon Amoy' }
-    : { ETH:'Ethereum', BNB:'BNB Smart Chain', MATIC:'Polygon', USDT_ETH:'Ethereum', USDT_BNB:'BNB Smart Chain', USDT_POL:'Polygon' };
-  if (!allowed.includes(cid)) {
-    warn.style.display = 'block';
-    warn.textContent = `⚠ Please switch MetaMask to ${chainNames[currentCoin]} to pay with ${COIN_DISPLAY[currentCoin]}`;
-  } else {
-    warn.style.display = 'none';
-  }
-}
-
-// ── EVM PAYMENT ──
-async function handleEVMPayment() {
-  const errEl   = document.getElementById('evmError');
-  const btn     = document.getElementById('evmConfirm');
-  const evmEmail = document.getElementById('evmEmail').value.trim() || null;
-  errEl.textContent = '';
-  if (!evmSigner) { errEl.textContent = 'Connect MetaMask first.'; return; }
-
-  const coin      = currentCoin;
-  const amt       = TIERS[currentTier].prices[coin];
-  const chainInfo = EVM_CHAINS[coin];
-
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>SWITCHING CHAIN...';
-
-  try {
-    // 1. Switch to the required chain
-    await switchChain(chainInfo);
-    // Refresh signer after chain switch
-    evmProvider = new ethers.BrowserProvider(window.ethereum);
-    evmSigner   = await evmProvider.getSigner();
-
-    // 2. Send the transaction
-    btn.innerHTML = '<span class="spinner"></span>WAITING FOR METAMASK...';
-    let txHash;
-
-    if (coin === 'ETH' || coin === 'BNB' || coin === 'MATIC') {
-      // Native token transfer
-      const tx = await evmSigner.sendTransaction({
-        to: CFG.evmReceiver,
-        value: ethers.parseEther(amt),
-      });
-      btn.innerHTML = '<span class="spinner"></span>CONFIRMING...';
-      const receipt = await tx.wait();
-      txHash = receipt.hash;
-    } else {
-      // USDT ERC-20 / BEP-20 / Polygon transfer
-      const contractKey = { USDT_ETH:'ETH', USDT_BNB:'BNB', USDT_POL:'MATIC' }[coin];
-      const usdtAddr = CFG.usdtContracts[contractKey];
-      const contract = new ethers.Contract(usdtAddr, ERC20_ABI, evmSigner);
-      const decimals = await contract.decimals();
-      const rawAmt   = ethers.parseUnits(amt, decimals);
-      const tx = await contract.transfer(CFG.evmReceiver, rawAmt);
-      btn.innerHTML = '<span class="spinner"></span>CONFIRMING...';
-      const receipt = await tx.wait();
-      txHash = receipt.hash;
-    }
-
-    closeModal();
-    await showSuccess('evm', txHash, { explorerBase: chainInfo.explorer, email: evmEmail });
-
-  } catch(e) {
-    if (e.code===4001||e.code==='ACTION_REJECTED') errEl.textContent = 'Transaction rejected.';
-    else if ((e.message||'').toLowerCase().includes('insufficient')) errEl.textContent = `Insufficient balance for ${amt} ${COIN_DISPLAY[coin]} + gas.`;
-    else errEl.textContent = 'Error: '+(e.shortMessage||e.reason||e.message||'Unknown');
-  }
-  finally 
-  {
-    btn.disabled = false;
-    btn.textContent = '⚡ CONFIRM MINT';
-  }
-}
-
-async function switchChain(chainInfo) {
-  const eth = window.ethereum;
-  if (!eth) throw new Error('MetaMask not available');
-  try {
-    await eth.request({ method:'wallet_switchEthereumChain', params:[{chainId: chainInfo.id}] });
-  } catch(e) {
-    if (e.code === 4902 && chainInfo.nativeCurrency) {
-      // Chain not added yet — add it
-      await eth.request({
-        method: 'wallet_addEthereumChain',
-        params:[{
-          chainId: chainInfo.id,
-          chainName: chainInfo.name,
-          rpcUrls: [chainInfo.rpc],
-          nativeCurrency: chainInfo.nativeCurrency,
-        }]
-      });
-    } else throw e;
-  }
 }
 
 // ── SOLANA / PHANTOM ──
@@ -2965,16 +2715,20 @@ async function connectPhantomWithRetry(attempt = 0) {
   }
 }
 
-// Helper to set all three button labels at once
+// Wallet connection messages go to the panel the buyer is looking at.
+function walletErrorEl() {
+  const oasis = document.getElementById('panelOasis').classList.contains('active');
+  return document.getElementById(oasis ? 'oasisError' : 'stripe-card-errors');
+}
+
+// Helper to set both button labels at once
 function setSolBtnText(text) {
-  document.getElementById('connectSolInner').textContent      = text;
   document.getElementById('oasisSolInner').textContent        = text;
   document.getElementById('connectStripeSolInner').textContent = text;
 }
 
 function setSolBtnSpinner(text) {
   const html = `<span class="spinner"></span>${text}`;
-  document.getElementById('connectSolInner').innerHTML          = html;
   document.getElementById('oasisSolInner').innerHTML            = html;
   document.getElementById('connectStripeSolInner').innerHTML    = html;
 }
@@ -2992,24 +2746,16 @@ async function preWarmPhantom(attempt = 0) {
     solPublicKey = resp.publicKey.toString();
     solConnected = true;
 
-    document.getElementById('solDot').classList.add('on');
-    const addrEl = document.getElementById('solAddr');
-    addrEl.classList.add('connected');
-    addrEl.textContent = solPublicKey.slice(0,5) + '···' + solPublicKey.slice(-4);
-    document.getElementById('connectSolBtn').classList.add('done');
     setSolBtnText('✓ Wallet Connected');
-    document.getElementById('solConfirm').disabled = false;
     document.getElementById('stripeWalletAddr').value            = solPublicKey;
     document.getElementById('stripeSolAddr').textContent         = solPublicKey.slice(0,6) + '···' + solPublicKey.slice(-4);
     document.getElementById('stripeSolDot').style.background     = 'var(--green)';
-    updateSolNetWarn();
     updateOasisWalletUI();
 
     phantom.on('disconnect', () => { resetSolUI(); solPublicKey = null; updateOasisWalletUI(); });
     phantom.on('accountChanged', pk => {
       if (pk) {
         solPublicKey = pk.toString();
-        document.getElementById('solAddr').textContent = solPublicKey.slice(0,5) + '···' + solPublicKey.slice(-4);
       } else {
         solPublicKey = null;
         resetSolUI();
@@ -3029,8 +2775,9 @@ async function preWarmPhantom(attempt = 0) {
 }
 
 async function connectPhantom() {
-  const errEl = document.getElementById('solError');
+  const errEl = walletErrorEl();
   errEl.textContent = '';
+  errEl.style.display = 'block';
   setSolBtnSpinner('Connecting...');
 
   if (location.protocol === 'file:') {
@@ -3045,16 +2792,7 @@ async function connectPhantom() {
     solPublicKey = resp.publicKey.toString();
     solConnected = true;
 
-    // Update wallet status UI
-    document.getElementById('solDot').classList.add('on');
-    const addrEl = document.getElementById('solAddr');
-    addrEl.classList.add('connected');
-    addrEl.textContent = solPublicKey.slice(0,5) + '···' + solPublicKey.slice(-4);
-    updateSolNetWarn();
-
-    document.getElementById('connectSolBtn').classList.add('done');
     setSolBtnText('✓ Wallet Connected');
-    document.getElementById('solConfirm').disabled = false;
 
     // Sync Stripe panel
     document.getElementById('stripeWalletAddr').value            = solPublicKey;
@@ -3071,7 +2809,6 @@ async function connectPhantom() {
     phantom.on('accountChanged', pk => {
       if (pk) {
         solPublicKey = pk.toString();
-        document.getElementById('solAddr').textContent = solPublicKey.slice(0,5) + '···' + solPublicKey.slice(-4);
       } else {
         solPublicKey = null;
         resetSolUI();
@@ -3106,137 +2843,7 @@ async function connectPhantom() {
 function resetSolUI() {
   solConnected = false;
   solPublicKey = null;
-  document.getElementById('solDot').classList.remove('on');
-  const addrEl = document.getElementById('solAddr');
-  addrEl.classList.remove('connected');
-  addrEl.textContent = 'No wallet connected';
-  document.getElementById('solNet').textContent = '';
-  document.getElementById('connectSolBtn').classList.remove('done');
   setSolBtnText('👻 Connect Phantom');
-  document.getElementById('solConfirm').disabled = true;
-}
-
-function updateSolNetWarn() {
-  const warn = document.getElementById('solNetWarn');
-  if (!solConnected) { warn.style.display = 'none'; return; }
-  const cluster = TEST_MODE ? 'Devnet' : 'Mainnet';
-  warn.style.display = 'none';
-  document.getElementById('solNet').textContent = cluster;
-}
-
-async function getSolanaConnection() {
-  const endpoints = TEST_MODE ? [
-    'https://rpc.ankr.com/solana_devnet',
-    'https://devnet.helius-rpc.com/?api-key=15319bf9-5877-4b27-9042-4c2f00e0e5c2',
-    'https://api.devnet.solana.com',
-  ] : [
-    'https://rpc.ankr.com/solana',
-    'https://api.mainnet-beta.solana.com',
-  ];
-  const { Connection } = solanaWeb3;
-  for (const url of endpoints) {
-    try {
-      const conn = new Connection(url, 'confirmed');
-      await conn.getLatestBlockhash(); // test it
-      return conn;
-    } catch(e) {
-      console.warn('[SOL] RPC failed, trying next:', url, e.message);
-    }
-  }
-  throw new Error('All Solana RPC endpoints failed. Check your network connection.');
-}
-
-async function handleSOLPayment() {
-  const errEl  = document.getElementById('solError');
-  const btn    = document.getElementById('solConfirm');
-  const solEmail = document.getElementById('solEmail').value.trim() || null; 
-  errEl.textContent = '';
-  if (!solPublicKey) { errEl.textContent = 'Connect Phantom first.'; return; }
-
-  const phantom = getPhantom();
-  if (!phantom) { errEl.textContent = 'Phantom not available.'; return; }
-
-  const amt = TIERS[currentTier].prices['SOL'];
-
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>CONNECTING TO SOLANA...';
-
-  try {
-    const { PublicKey, Transaction, SystemProgram, LAMPORTS_PER_SOL } = solanaWeb3;
-
-    const connection  = await getSolanaConnection();
-    const fromPubkey  = new PublicKey(solPublicKey);
-    const toPubkey    = new PublicKey(CFG.solAddr);
-    const lamports    = Math.round(parseFloat(amt) * LAMPORTS_PER_SOL);
-
-    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
-    const tx = new Transaction({ recentBlockhash: blockhash, feePayer: fromPubkey });
-    tx.add(SystemProgram.transfer({ fromPubkey, toPubkey, lamports }));
-
-    btn.innerHTML = '<span class="spinner"></span>CONFIRM IN PHANTOM...';
-    const { signature } = await phantom.signAndSendTransaction(tx);
-
-    btn.innerHTML = '<span class="spinner"></span>CONFIRMING...';
-    await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, 'confirmed');
-
-    closeModal();
-    const explorerUrl = TEST_MODE
-      ? `https://explorer.solana.com/tx/${signature}?cluster=devnet`
-      : `https://explorer.solana.com/tx/${signature}`;
-
-    await showSuccess('sol', signature, { explorerUrl, email: solEmail });
-
-  } catch(e) {
-    if (e.code === 4001 || (e.message||'').includes('rejected')) errEl.textContent = 'Transaction rejected.';
-    else if ((e.message||'').toLowerCase().includes('insufficient')) errEl.textContent = `Insufficient SOL balance for ${amt} SOL + fees.`;
-    else errEl.textContent = 'Error: ' + (e.message || 'Unknown');
-  }
-  finally
-  {
-    // Always reset button regardless of success or failure
-    btn.disabled = false;
-    btn.textContent = '◎ CONFIRM MINT';
-  }
-}
-
-// ── QR (BTC only) ──
-function renderQR(coin, amt, label) {
-  const addr = CFG.btcAddr;
-  document.getElementById('qrAddrInput').value = addr;
-  document.getElementById('qrPrice').textContent = `${amt} ${label}`;
-
-  const netName = TEST_MODE ? 'Bitcoin Testnet (tb1…)' : 'Bitcoin';
-  document.getElementById('qrLabel').textContent = `Send exact amount to this ${netName} address:`;
-  document.getElementById('qrNote').textContent = TEST_MODE
-    ? `🧪 TESTNET: This is a ${netName} address. Use testnet faucet funds only — no real BTC needed.`
-    : `⚠ Send exactly ${amt} BTC to the address above. Only send BTC — sending another coin will result in loss of funds. Once sent, click the button below.`;
-
-  // Clear + render QR
-  const wrap = document.getElementById('qrWrap');
-  wrap.innerHTML = '';
-  try {
-    new QRCode(wrap, { text: addr, width: 160, height: 160, colorDark:'#000000', colorLight:'#ffffff', correctLevel: QRCode.CorrectLevel.M });
-  } catch(e) {
-    wrap.textContent = addr;
-  }
-  document.getElementById('copyAddrBtn').textContent = 'COPY';
-  document.getElementById('copyAddrBtn').classList.remove('copied');
-}
-
-function copyAddr() {
-  const input = document.getElementById('qrAddrInput');
-  navigator.clipboard.writeText(input.value).then(() => {
-    const btn = document.getElementById('copyAddrBtn');
-    btn.textContent = '✓ COPIED';
-    btn.classList.add('copied');
-    setTimeout(() => { btn.textContent = 'COPY'; btn.classList.remove('copied'); }, 2000);
-  });
-}
-
-async function handleQRConfirm() {
-  const btcEmail = document.getElementById('btcEmail').value.trim() || null;
-  closeModal();
-  await showSuccess('qr', null, { email: btcEmail });
 }
 
 // ── FIAT ──
@@ -3266,8 +2873,33 @@ async function handleQRConfirm() {
 // }
 
 // ── FIAT ──
-async function handleFiatPayment() {
+// ── CARD CHECKOUT ──
+// A card payment that went through is kept in sessionStorage (order id and PaymentIntent id) until the mint
+// succeeds, as the SOL checkout keeps its payment. After a reload the page verifies and mints that order
+// instead of creating a new PaymentIntent.
+const FIAT_PAYMENT_KEY = 'oasis_card_payment';
 
+function loadFiatSession() {
+  try {
+    const p = JSON.parse(sessionStorage.getItem(FIAT_PAYMENT_KEY) || 'null');
+    return p && p.orderId && p.paymentIntentId ? p : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveFiatSession(s) {
+  sessionStorage.setItem(FIAT_PAYMENT_KEY, JSON.stringify({
+    orderId: s.orderId, paymentIntentId: s.paymentIntentId, tier: s.tier, wallet: s.wallet, email: s.email
+  }));
+}
+
+function clearFiatSession() {
+  sessionStorage.removeItem(FIAT_PAYMENT_KEY);
+  _fiatSession = null;
+}
+
+async function handleFiatPayment() {
   const errEl = document.getElementById('stripe-card-errors');
   const chkConfirm = document.getElementById("chkConfirm");
 
@@ -3277,99 +2909,65 @@ async function handleFiatPayment() {
     return;
   }
 
-  const name =
-    document.getElementById('cardName')
-    .value
-    .trim();
-
-  const email =
-    document.getElementById('cardEmail')
-    .value
-    .trim();
-
-  const wallet =
-    document.getElementById('stripeWalletAddr')
-    .value
-    .trim();
-
-  if (!name) {
-    errEl.textContent =
-      'Please enter cardholder name.';
+  // A card payment that went through and has not minted yet is finished first, with its own wallet and email.
+  if (!_fiatSession) _fiatSession = loadFiatSession();
+  const paid = _fiatSession && _fiatSession.paymentIntentId ? _fiatSession : null;
+  if (paid && paid.tier !== currentTier) {
+    errEl.textContent = `Your card payment for the ${paid.tier} tier went through but is not minted yet. Select that tier and click again to finish it; you will not be charged again.`;
     return;
   }
 
-  if (!email || !email.includes('@')) {
-    errEl.textContent =
-      'Please enter a valid email.';
-    return;
+  const name = paid ? '' : document.getElementById('cardName').value.trim();
+  const email = paid ? paid.email : document.getElementById('cardEmail').value.trim();
+  const wallet = paid ? paid.wallet : document.getElementById('stripeWalletAddr').value.trim();
+
+  if (!paid) {
+    if (!name) {
+      errEl.textContent = 'Please enter cardholder name.';
+      return;
+    }
+    if (!email || !email.includes('@')) {
+      errEl.textContent = 'Please enter a valid email.';
+      return;
+    }
+    if (!wallet) {
+      errEl.textContent = 'Please enter wallet address.';
+      return;
+    }
+    if (!stripeReady) {
+      errEl.textContent = '⚠ Stripe is not configured.';
+      return;
+    }
   }
 
-  if (!wallet) {
-    errEl.textContent =
-      'Please enter wallet address.';
-    return;
-  }
-
-  if (!stripeReady) {
-    errEl.textContent =
-      '⚠ Stripe is not configured.';
-    return;
-  }
-
-  const btn =
-    document.getElementById('fiatConfirm');
-
+  const btn = document.getElementById('fiatConfirm');
   btn.disabled = true;
-
-  btn.innerHTML =
-    '<span class="spinner"></span>PROCESSING...';
-
+  btn.innerHTML = '<span class="spinner"></span>PROCESSING...';
   errEl.textContent = '';
 
   try {
-
-    // Create Stripe payment method
-    // const { paymentMethod, error } =
-    //   await stripe.createPaymentMethod({
-    //     type: 'card',
-    //     card: cardElement,
-    //     billing_details: {
-    //       name,
-    //       email
-    //     }
-    //   });
-
-    // if (error) {
-    //   errEl.textContent = error.message;
-    //   return;
-    // }
-
-    //console.log("Publishable key:", CFG.stripePk);
-    console.log("email:", email);
-    console.log("wallet:", wallet);
-
-    // 1. Create PaymentIntent (reuse if already created this modal session)
+    // 1. Create the order and its PaymentIntent (reused if already created this modal session).
+    // The discount code, when the buyer holds one, goes with the order: the server prices the order from it.
     if (!_fiatSession) {
+      if (discountMismatch(email)) {
+        errEl.textContent = 'Your discount code was accepted for another email or tier. Apply it again with this email, or reopen this window to pay the list price.';
+        return;
+      }
       const res = await fetch('/api/createPayment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tier: currentTier,
-          name,
-          email,
-          wallet,
-        })
+        body: JSON.stringify({ tier: currentTier, name, email, wallet, code: discountCodeFor(email) })
       });
-
       const data = await res.json();
-      console.log("data=", data);
 
       if (!data.success) {
+        if (res.status === 403) clearDiscount();
         errEl.textContent = data.error || 'Payment failed.';
         return;
       }
 
-      _fiatSession = { clientSecret: data.clientSecret, orderId: data.orderId, tier: currentTier, paymentIntentId: null };
+      discountState = null; // the order consumed the code
+      _fiatSession = { clientSecret: data.clientSecret, orderId: data.orderId, tier: currentTier, wallet, email, paymentIntentId: null };
     } else {
       console.log('[fiat] reusing existing PaymentIntent for this modal session');
     }
@@ -3377,107 +2975,54 @@ async function handleFiatPayment() {
     const session = _fiatSession;
     const { clientSecret, orderId: fiatOrderId } = session;
 
-    // 2. Confirm payment (THIS is the ONLY Stripe call you need)
-    // const { error, paymentIntent } = await stripe.confirmPayment({
-    //   clientSecret,
-    //   elements,
-    //   confirmParams: {
-    //     receipt_email: email
-    //   },
-    //   redirect: 'if_required'
-    // });
-
-    // Once the card is charged, the session remembers it: a retry mints this order and never pays again.
+    // 2. Confirm the card payment. Once the card is charged the session remembers it:
+    // a retry, or a reload, mints this order and never pays again.
     if (!session.paymentIntentId) {
       const { error, paymentIntent } = await stripe.confirmCardPayment(clientSecret, {
         payment_method: {
           card: cardElement,
-          billing_details: {
-            name,
-            email
-          }
+          billing_details: { name, email }
         }
       });
 
       // Stripe answers a repeated confirmation of a paid intent with an error that carries the paid intent.
-      const paid = paymentIntent || (error && error.payment_intent && error.payment_intent.status === 'succeeded' ? error.payment_intent : null);
-      if (!paid) {
+      const charged = paymentIntent || (error && error.payment_intent && error.payment_intent.status === 'succeeded' ? error.payment_intent : null);
+      if (!charged) {
         errEl.textContent = (error && error.message) || 'Payment failed.';
         return;
       }
-      session.paymentIntentId = paid.id;
-      console.log("paymentIntent=", paid);
+      session.paymentIntentId = charged.id;
+      saveFiatSession(session);
     }
 
-    console.log("calling mint function...");
     currentOasisChain = "SolanaOASIS";
 
-   await fetch("/api/verify-card-payment", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      paymentIntentId: session.paymentIntentId,
-      orderId: fiatOrderId
-    })
-  });
+    // 3. The server settles the order from the PaymentIntent, then the order is minted.
+    const verify = await fetch("/api/verify-card-payment", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paymentIntentId: session.paymentIntentId, orderId: fiatOrderId })
+    });
+    const verified = await verify.json().catch(() => ({}));
+    if (!verify.ok || verified.success !== true) {
+      errEl.textContent = (verified && verified.error) || 'The payment check did not finish. Click again to retry; you will not be charged again.';
+      return;
+    }
 
-  // The session is cleared only when the mint succeeds, so a retry mints this paid order.
-  if (await mint(fiatOrderId, session.paymentIntentId, wallet, email)) {
-    _fiatSession = null;
-  } else {
-    errEl.textContent = 'Your card payment went through, but minting did not finish. Click again to retry the mint; you will not be charged again.';
-  }
-
-    // if (paymentIntent.status === "succeeded") {
-
-    //   await mint(data.orderId, data.paymentIntentId);
-    //   // await fetch("/api/mint-after-payment", {
-    //   //   method: "POST",
-    //   //   headers: { "Content-Type": "application/json" },
-    //   //   body: JSON.stringify({
-    //   //     paymentIntentId: paymentIntent.id,
-    //   //     orderId: data.orderId
-    //   //   })
-    //   // });
-    // } else {
-    //   errEl.textContent = 'Payment not successful.';
-    //   return;
-    // }
-
-    
-
-    // console.log(
-    //   '[OASIS] Payment + Mint Success:',
-    //   data
-    // );
-
-    // closeModal();
-
-    // const explorerUrl = TEST_MODE
-    //   ? `https://explorer.solana.com/tx/${data.txHash}?cluster=devnet`
-    //   : `https://explorer.solana.com/tx/${data.txHash}`;
-
-    // const txLine = data.txHash
-    //   ? `<br>Tx: <a href="${explorerUrl}" target="_blank" style="color:var(--cyan)">${data.txHash.slice(0,24)}...${data.txHash.slice(-8)}</a>`
-    //   : '';
-
-    // await showSuccess('oasis', data.txHash, {
-    //   email,
-    //   chain: 'Solana SPL',
-    //   txLine: `🌀 Minted via OASIS · 'Solana SPL'${txLine}<br>📧 Confirmation: ${email}`
-    // });
-
+    // The session ends only when the mint succeeds, so a retry mints this paid order.
+    const minted = await mint(fiatOrderId, session.paymentIntentId, wallet, email);
+    if (minted === true) {
+      clearFiatSession();
+    } else if (minted === 'pending') {
+      errEl.textContent = 'Your card payment went through and your mint is being confirmed. Please do not pay again.';
+    } else {
+      errEl.textContent = 'Your card payment went through, but minting did not finish. Click again to retry the mint; you will not be charged again.';
+    }
   } catch (e) {
-
     console.error(e);
-
-    errEl.textContent =
-      'Unexpected error. Please try again.';
-
+    errEl.textContent = 'Unexpected error. Please try again.';
   } finally {
-
     resetFiatBtn();
-
   }
 }
 
@@ -3496,21 +3041,7 @@ async function showSuccess(method, txHash, extra) {
   let email = null;
   let chain = method.toUpperCase();
 
-  if (method === 'evm' && txHash) {
-    txEl.style.display = 'block';
-    const explorerUrl = `${extra.explorerBase}/tx/${txHash}`;
-    const shortHash = txHash.slice(0,22)+'...'+txHash.slice(-8);
-    txEl.innerHTML = `🔗 Transaction confirmed:<br><a href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(shortHash)}</a>`;
-    email = extra?.email || null;
-
-  } else if (method === 'sol' && txHash) {
-    txEl.style.display = 'block';
-    const shortHash = txHash.slice(0,22)+'...'+txHash.slice(-8);
-    txEl.innerHTML = `◎ Solana tx confirmed:<br><a href="${escapeHtml(extra.explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(shortHash)}</a>`;
-    email = extra?.email || null;
-    chain = 'Solana';
-
-  } else if (method === 'card' && extra) {
+  if (method === 'card' && extra) {
     txEl.style.display = 'block';
     txEl.textContent = `📧 Confirmation sent to ${extra.email || extra}`;
     email = extra?.email || extra;
@@ -3521,12 +3052,6 @@ async function showSuccess(method, txHash, extra) {
     txEl.innerHTML = extra.txLine;
     email = extra.email;
     chain = extra.chain;
-
-  } else if (method === 'qr') {
-    txEl.style.display = 'block';
-    txEl.textContent = `⏳ Your BTC payment is pending confirmation. We'll email you once verified.`;
-    email = extra?.email || null;
-    chain = 'Bitcoin';
 
   } else {
     txEl.style.display = 'none';
@@ -3862,19 +3387,25 @@ async function handleOasisMint() {
       }
 
       if (!payment) {
+        if (discountMismatch(email)) {
+          throw new Error('Your discount code was accepted for another email or tier. Apply it again with this email, or reopen this window to pay the list price.');
+        }
         const created = await fetch('/api/create-sol-order', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             wallet,
             tier: currentTier,
-            email
+            email,
+            code: discountCodeFor(email)
           })
         }).then(r => r.json());
 
         if (created?.error) {
+          clearDiscount();
           throw new Error(created.error);
         }
+        discountState = null; // the order consumed the code
 
         payment = {
           orderId: created.orderId,
@@ -3939,7 +3470,8 @@ async function handleOasisMint() {
     }
 
     const minted = await mint(order.orderId, sig, wallet, email);
-    if (minted && solPaid) clearSolPayment();
+    // Only a finished mint ends the stored payment: a mint that is being confirmed must not lead to a second order.
+    if (minted === true && solPaid) clearSolPayment();
     // setOasisStatus(`⛓ Minting on ${chain.label}...`, 'var(--cyan)');
     // btn.innerHTML = '<span class="spinner"></span>MINTING ON-CHAIN...';
 
@@ -4039,6 +3571,14 @@ async function mint(orderId, paymentSignature, wallet, email) {
     });
 
     const data = await res.json();
+    // The mint request went out but its outcome is not known yet: the order is kept and checked by the team.
+    if (data.pending) {
+      const note = 'Your payment is confirmed and your mint is being confirmed. Please do not pay again.';
+      errEl.textContent = note;
+      errEl.style.display = "block";
+      setOasisStatus('⏳ ' + note, 'var(--cyan)');
+      return 'pending';
+    }
     if (!res.ok) { console.error('[oasis] error response:', data); throw new Error(data.error || 'Mint failed'); }
     //console.log('[oasis] success response _debug:', data._debug);
 
@@ -4168,10 +3708,104 @@ function initTestMode() {
 }
 
 // ── GIFT OVERRIDE UI ──
-async function checkEmailOverride() {
-  // Override data is not served publicly. Gifts are claimed with an emailed code.
+// ── DISCOUNT CODE ──
+// A discount is a price the buyer proves with a one-time code emailed to the address. The code goes with the
+// order, and the server prices the order from it; nothing here decides a price.
+function normEmail(e) {
+  return String(e || '').trim().toLowerCase();
+}
+
+function discountCodeFor(email) {
+  return discountState && discountState.tier === currentTier && discountState.email === normEmail(email) ? discountState.code : undefined;
+}
+
+// True when a code was accepted for another email or tier than the order being created.
+function discountMismatch(email) {
+  return !!discountState && discountCodeFor(email) === undefined;
+}
+
+function discountEmail() {
+  return document.getElementById('oasisEmail').value.trim() || document.getElementById('cardEmail').value.trim();
+}
+
+function setDiscountMsg(text, good) {
+  const el = document.getElementById('discountMsg');
+  if (!el) return;
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+  el.style.color = good ? '#00cc44' : '#ff4444';
+}
+
+function resetDiscountBox() {
+  const input = document.getElementById('discountCodeInput');
+  if (input) input.value = '';
+  setDiscountMsg('', true);
+}
+
+function clearDiscount() {
+  discountState = null;
   giftOverridePrice = null;
+  resetDiscountBox();
   updateGiftUI(null);
+}
+
+async function postDiscount(extra) {
+  const res = await fetch('/api/gift-order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'discount', tier: currentTier, ...extra })
+  });
+  return { res, data: await res.json().catch(() => ({})) };
+}
+
+async function requestDiscountCode() {
+  const email = discountEmail();
+  if (!email || !email.includes('@')) { setDiscountMsg('Please enter your email address first.', false); return; }
+  const btn = document.getElementById('discountRequestBtn');
+  btn.disabled = true;
+  try {
+    const { res, data } = await postDiscount({ email });
+    // The answer is the same whether or not the address has a discount.
+    if (res.status === 202 && data.codeSent) setDiscountMsg('If ' + email + ' has a discount for this tier, we have emailed it a one-time code. Enter it above and click APPLY.', true);
+    else setDiscountMsg(data.error || 'Could not send a code. Please try again.', false);
+  } catch (e) {
+    setDiscountMsg('Could not send a code. Please try again.', false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function applyDiscountCode() {
+  const email = discountEmail();
+  const code = document.getElementById('discountCodeInput').value.trim();
+  if (!email || !email.includes('@')) { setDiscountMsg('Please enter your email address first.', false); return; }
+  if (!code) { setDiscountMsg('Enter the code we emailed you.', false); return; }
+  const btn = document.getElementById('discountApplyBtn');
+  btn.disabled = true;
+  try {
+    const { res, data } = await postDiscount({ email, code });
+    if (res.ok && data.success && data.priceUSD > 0) {
+      discountState = { email: normEmail(email), tier: currentTier, code, priceUSD: data.priceUSD };
+      giftOverridePrice = data.priceUSD;
+      updateGiftUI(data.priceUSD);
+      setDiscountMsg('Code accepted. Your price is $' + Number(data.priceUSD).toLocaleString() + ' USD.', true);
+    } else {
+      discountState = null;
+      giftOverridePrice = null;
+      updateGiftUI(null);
+      setDiscountMsg(data.error || 'Invalid or expired code.', false);
+    }
+  } catch (e) {
+    setDiscountMsg('Could not check the code. Please try again.', false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function checkEmailOverride() {
+  // Override data is not served publicly. Gifts and discounts need an emailed code.
+  // An accepted code stays for its own email and tier; any other email drops it.
+  if (discountState && discountMismatch(discountEmail())) clearDiscount();
 }
 
 function updateGiftUI(overridePrice) {
@@ -4264,7 +3898,14 @@ async function claimGiftFromModal() {
       return;
     }
     currentOasisChain = 'SolanaOASIS';
-    await mint(giftData.orderId, 'GIFT', wallet, email);
+    const minted = await mint(giftData.orderId, 'GIFT', wallet, email);
+    if (minted === 'pending') {
+      errEl.textContent = 'Your gift is claimed and your mint is being confirmed. Please do not claim again.';
+      errEl.style.display = 'block';
+    } else if (minted !== true) {
+      errEl.textContent = 'Your gift is claimed, but minting did not finish. Click CLAIM GIFT again and enter a new code to retry the mint; it will not create a second gift.';
+      errEl.style.display = 'block';
+    }
   } catch(e) {
     console.error(e);
     errEl.textContent = 'Unexpected error. Please try again.';

@@ -1,40 +1,72 @@
-import { createClient } from 'redis';
-import crypto from 'crypto';
+const { getRedis } = require('../lib/redisClient');
+const { adminRefusal } = require('../lib/adminAuth');
+const { markOrderMinted } = require('../lib/mint');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
 
-const redis = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
-redis.on('error', (e) => console.error('[redis]', e.message));
-let redisReady = null;
-async function ensureRedis() {
-  if (!redisReady) redisReady = redis.connect();
-  return redisReady;
-}
-
 const MINT_LIMITS = { genesis: 20, core: 50, supporter: 100 };
 
-function safeEqual(a, b) {
-  try {
-    const ab = Buffer.from(String(a), 'utf8');
-    const bb = Buffer.from(String(b), 'utf8');
-    if (ab.length !== bb.length) return false;
-    return crypto.timingSafeEqual(ab, bb);
-  } catch { return false; }
+// Orders are listed settled first: paid, minting, mint_unknown, minted, then every other status.
+const STATUS_RANK = { paid: 0, minting: 1, mint_unknown: 2, minted: 3 };
+const rankOf = (o) => (o.status in STATUS_RANK ? STATUS_RANK[o.status] : 4);
+const OTHER_ORDERS_CAP = 500; // unsettled orders (pending and the like) shown, newest first
+const SCAN_PAGE = 500;
+
+// Every key matching the pattern, read through the whole SCAN cursor (a key can be returned more than once).
+async function scanKeys(redis, match) {
+  const keys = new Set();
+  let cursor = '0';
+  do {
+    const page = await redis.scan(cursor, { MATCH: match, COUNT: SCAN_PAGE });
+    cursor = String(page.cursor);
+    for (const k of page.keys) keys.add(k);
+  } while (cursor !== '0');
+  return [...keys];
 }
 
-export default async function handler(req, res) {
+async function deleteKeys(redis, keys) {
+  for (let i = 0; i < keys.length; i += SCAN_PAGE) await redis.del(keys.slice(i, i + SCAN_PAGE));
+}
+
+async function loadOrders(redis, keys) {
+  const orders = [];
+  for (let i = 0; i < keys.length; i += SCAN_PAGE) {
+    const raws = await redis.mGet(keys.slice(i, i + SCAN_PAGE));
+    for (const raw of raws) {
+      if (raw) { try { orders.push(JSON.parse(raw)); } catch {} }
+    }
+  }
+  return orders;
+}
+
+module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  try { await ensureRedis(); } catch (e) {
+  let redis;
+  try { redis = await getRedis(); } catch (e) {
     return res.status(503).json({ error: 'Redis connection failed' });
   }
 
   // ── Admin POST ──
   if (req.method === 'POST') {
     const { password, action, namespace } = req.body || {};
-    const adminPw = process.env.ADMIN_PASSWORD;
-    if (!adminPw) return res.status(500).json({ error: 'ADMIN_PASSWORD env var not set' });
-    if (!safeEqual(password, adminPw)) return res.status(401).json({ error: 'Unauthorized' });
+    const refusal = adminRefusal(password);
+    if (refusal) return res.status(refusal.status).json(refusal.body);
+
+    // Resetting counts or deleting every order is for test data only.
+    if ((action === 'reset-counts' || action === 'reset-all') && !TEST_MODE) {
+      return res.status(403).json({ error: 'Resets are available in test mode only' });
+    }
+
+    if (action === 'mark-minted') {
+      const { orderId, mintTx } = req.body;
+      if (!orderId) return res.status(400).json({ error: 'orderId required' });
+      if (mintTx !== undefined && mintTx !== null && (typeof mintTx !== 'string' || mintTx.length > 200)) {
+        return res.status(400).json({ error: 'mintTx must be a transaction signature' });
+      }
+      const out = await markOrderMinted({ redis, prefix: P, orderId, mintTx: mintTx || null });
+      return res.status(out.status).json(out.body);
+    }
 
     if (action === 'reset-counts') {
       await Promise.all([
@@ -100,10 +132,9 @@ export default async function handler(req, res) {
         redis.set(`${P}mint_count:core`, '0'),
         redis.set(`${P}mint_count:supporter`, '0'),
       ]);
-      const orderKeys = await redis.keys(`${P}order:*`);
-      if (orderKeys.length) await redis.del(orderKeys);
-      const lockKeys = await redis.keys(`${P}lock:*`);
-      if (lockKeys.length) await redis.del(lockKeys);
+      const orderKeys = await scanKeys(redis, `${P}order:*`);
+      await deleteKeys(redis, orderKeys);
+      await deleteKeys(redis, await scanKeys(redis, `${P}lock:*`));
       return res.json({ success: true, message: `Mint counts reset and ${orderKeys.length} orders deleted` });
     }
 
@@ -137,19 +168,12 @@ export default async function handler(req, res) {
       });
     }
 
-    const orderKeys = await redis.keys(`${RP}order:*`);
-
-    // Cap order fetch to 500 to avoid pulling the full order history into heap
-    const ORDERS_CAP = 500;
-    const keysToFetch = orderKeys.length > ORDERS_CAP ? orderKeys.slice(0, ORDERS_CAP) : orderKeys;
-    let orders = [];
-    if (keysToFetch.length) {
-      const rawOrders = await redis.mGet(keysToFetch);
-      for (const raw of rawOrders) {
-        if (raw) { try { orders.push(JSON.parse(raw)); } catch {} }
-      }
-    }
-    orders.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    // Every order key is read, so no paid order can fall off the list.
+    const orderKeys = await scanKeys(redis, `${RP}order:*`);
+    const all = await loadOrders(redis, orderKeys);
+    all.sort((a, b) => rankOf(a) - rankOf(b) || (b.createdAt || 0) - (a.createdAt || 0));
+    const settledCount = all.filter((o) => rankOf(o) < 4).length;
+    const orders = all.slice(0, settledCount + OTHER_ORDERS_CAP);
 
     return res.json({
       testMode: TEST_MODE,
@@ -159,7 +183,7 @@ export default async function handler(req, res) {
       waitlist: { count: waitlistEmails.length, emails: emailsForMeta.slice().sort(), overrides, truncated: waitlistEmails.length > EMAIL_CAP },
       orders,
       orderCount: orderKeys.length,
-      ordersTruncated: orderKeys.length > ORDERS_CAP,
+      ordersTruncated: orders.length < all.length,
     });
   }
 
@@ -187,18 +211,7 @@ export default async function handler(req, res) {
     testMode: TEST_MODE,
     mintOpen: process.env.MINT_OPEN === 'true',
     stripePk: TEST_MODE ? process.env.STRIPE_PK_TEST : process.env.STRIPE_PK_LIVE,
-    evmReceiver: process.env.EVM_RECEIVER,
-    btcAddr: process.env.BTC_ADDR,
     solAddr: process.env.TREASURY_WALLET_SOL,
-    usdtContracts: TEST_MODE ? {
-      ETH:   process.env.USDT_ETH_TEST,
-      BNB:   process.env.USDT_BNB_TEST,
-      MATIC: process.env.USDT_MATIC_TEST,
-    } : {
-      ETH:   process.env.USDT_ETH_LIVE,
-      BNB:   process.env.USDT_BNB_LIVE,
-      MATIC: process.env.USDT_MATIC_LIVE,
-    },
     oasis: {
       //apiUrl: TEST_MODE ? process.env.OASIS_API_URL_TEST : process.env.OASIS_API_URL_LIVE, // DO NOT expose internal API URL to clients
       imageUrl: process.env.OASIS_IMAGE_URL,
