@@ -1,4 +1,12 @@
+const crypto = require("crypto");
 const { buildConfirmationEmail } = require("../lib/confirmationEmail");
+
+// Constant-time comparison of a supplied secret with the configured one; false when either is missing.
+function secretMatches(supplied, expected) {
+  if (typeof supplied !== 'string' || typeof expected !== 'string' || !supplied || !expected) return false;
+  const digest = (v) => crypto.createHash('sha256').update(v).digest();
+  return crypto.timingSafeEqual(digest(supplied), digest(expected));
+}
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -114,8 +122,7 @@ async function handleProcessEmailQueue(req, res) {
 
 async function handleResendConfirmation(req, res) {
   const { orderId, secret } = req.body || {};
-  const envSecret = process.env.EMAIL_QUEUE_SECRET;
-  if (!envSecret || secret !== envSecret) return res.status(401).json({ error: 'Unauthorized' });
+  if (!secretMatches(secret, process.env.EMAIL_QUEUE_SECRET)) return res.status(401).json({ error: 'Unauthorized' });
   if (!orderId) return res.status(400).json({ error: 'Missing orderId' });
 
   await ensureRedis();
