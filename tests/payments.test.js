@@ -146,6 +146,23 @@ test('sol: a zero amount never verifies', async () => {
   }
 });
 
+test('sol: a transfer not yet visible at finalized commitment gets a pending answer and leaves the order pending', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder());
+  const tx = H.transferTx({ lamports: 1_000_000_000 });
+  let finalized = false;
+  const connection = { async getParsedTransaction(sig, opts) { return opts.commitment === 'finalized' && !finalized ? null : tx; } };
+  const args = { redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' };
+  const first = await verifySolOrderPayment(args);
+  assert.equal(first.status, 202);
+  assert.equal(first.body.pending, true);
+  assert.equal(first.body.success, false);
+  assert.equal(JSON.parse(await redis.get('order:o1')).status, 'pending');
+  finalized = true;
+  assert.equal((await verifySolOrderPayment(args)).status, 200);
+  assert.equal(JSON.parse(await redis.get('order:o1')).status, 'paid');
+});
+
 test('sol: transfers are read at finalized commitment and must follow the order', async () => {
   const calls = [];
   const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 5, blockTime: 1000 }) }, calls);

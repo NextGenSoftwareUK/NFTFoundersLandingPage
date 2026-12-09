@@ -3735,6 +3735,74 @@ async function connectOasisPhantom() {
   updateOasisWalletUI();
 }
 
+// ── SOL CHECKOUT ──
+// The order and the payment signature are kept in sessionStorage until the mint succeeds.
+const SOL_PAYMENT_KEY = 'oasis_sol_payment';
+const SOL_UNPAID_ORDER_MS = 10 * 60 * 1000; // an unpaid order is reused well inside its 15-minute server lifetime
+const SOL_VERIFY_INTERVAL_MS = 3000;
+const SOL_VERIFY_ATTEMPTS = 30; // about 90 seconds
+
+function loadSolPayment() {
+  try {
+    const p = JSON.parse(sessionStorage.getItem(SOL_PAYMENT_KEY) || 'null');
+    if (!p || !p.orderId) return null;
+    if (!p.signature && Date.now() - p.createdAt > SOL_UNPAID_ORDER_MS) {
+      clearSolPayment();
+      return null;
+    }
+    return p;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveSolPayment(p) {
+  sessionStorage.setItem(SOL_PAYMENT_KEY, JSON.stringify(p));
+}
+
+function clearSolPayment() {
+  sessionStorage.removeItem(SOL_PAYMENT_KEY);
+}
+
+function solPaymentTransaction(payer, payment) {
+  const { PublicKey, SystemProgram, Transaction } = solanaWeb3;
+  return new Transaction().add(
+    SystemProgram.transfer({
+      fromPubkey: payer,
+      toPubkey: new PublicKey(payment.treasury),
+      lamports: payment.lamports // amount fixed by the order
+    })
+  );
+}
+
+// Asks the server to settle the order until it does, refuses, or the wait runs out.
+// The server answers 202 while the payment is not final on Solana yet.
+async function settleSolPayment(payment) {
+  for (let attempt = 1; attempt <= SOL_VERIFY_ATTEMPTS; attempt++) {
+    const res = await fetch('/api/verify-sol-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ signature: payment.signature, orderId: payment.orderId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status !== 202) {
+      return { success: res.ok && data.success === true, status: res.status, error: data.error || null };
+    }
+    setOasisStatus(`⏳ Waiting for Solana to finalize the payment (${attempt}/${SOL_VERIFY_ATTEMPTS})...`, 'var(--cyan)');
+    if (attempt < SOL_VERIFY_ATTEMPTS) await new Promise(r => setTimeout(r, SOL_VERIFY_INTERVAL_MS));
+  }
+  return { success: false, status: 202, error: null };
+}
+
+// True when the sent payment failed on chain, or expired without reaching the chain,
+// so no SOL moved and the order can be paid again.
+async function solPaymentCanNeverSettle(connection, payment) {
+  const status = (await connection.getSignatureStatus(payment.signature, { searchTransactionHistory: true }))?.value;
+  if (status) return !!status.err;
+  if (!Number.isSafeInteger(payment.lastValidBlockHeight)) return false;
+  return (await connection.getBlockHeight('finalized')) > payment.lastValidBlockHeight;
+}
+
 async function handleOasisMint() {
   const chkConfirm = document.getElementById("chkConfirm");
   const errEl  = document.getElementById('oasisError');
@@ -3801,8 +3869,10 @@ async function handleOasisMint() {
 
     setOasisStatus(`⛓ Preparing mint...`, 'var(--cyan)');
 
-    // 🔥 NEW: SOL PAYMENT GATE (ONLY FOR SOLANA CHAIN)
-    if (currentOasisChain === 'SolanaOASIS') 
+    // SOL payment. The order and, once sent, the payment signature are kept in this tab
+    // until the mint succeeds, so a retry or a reload resumes them instead of paying again.
+    let solPaid = false;
+    if (currentOasisChain === 'SolanaOASIS')
     {
       btn.innerHTML = '<span class="spinner"></span>APPROVING PAYMENT...';
 
@@ -3817,235 +3887,99 @@ async function handleOasisMint() {
         throw new Error("Invalid Solana wallet");
       }
 
-      console.log("currentOasisChain =", currentOasisChain);
-      console.log("wallet =", wallet);
-      console.log("tier =", tier);
-
-      order = await fetch('/api/create-sol-order', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          wallet,
-          tier: currentTier,
-          email
-        })
-      }).then(r => r.json());
-
-
-      console.log("ORDER RESPONSE:", order);
-      console.log("priceSOL:", order.priceSOL);
-
-      if (order?.error) {
-        throw new Error(order.error);
-      }
-
-      const { Connection, PublicKey, SystemProgram, Transaction } = solanaWeb3;
-      //const connection = new Connection("https://api.mainnet-beta.solana.com");
-      //const connection = new Connection("https://rpc.ankr.com/solana");
-      //const connection = new Connection("https://solana-mainnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe");
-      //const connection = new Connection("https://solana-devnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe");
-      //const connection = new Connection("https://solana-mainnet.g.alchemy.com/v2/demo");
-
+      const { Connection } = solanaWeb3;
       const connection = TEST_MODE
         ? new Connection('https://solana-devnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe')
         : new Connection('https://solana-mainnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe');
 
-      console.log("connection = ", connection);
-
-      const tx = new Transaction().add(
-        SystemProgram.transfer({
-          fromPubkey: walletProvider.publicKey,
-          toPubkey: new PublicKey(TREASURY_WALLETS.SolanaOASIS),
-          lamports: order.lamports // amount fixed by the order
-        })
-      );
-
-      tx.feePayer = walletProvider.publicKey;
-      // tx.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
-
-      // const signed = await walletProvider.signTransaction(tx);
-      // const sig = await connection.sendRawTransaction(signed.serialize());
-
-      // await connection.confirmTransaction(sig);
-
-
-
-
-      // const latestBlockhash = await connection.getLatestBlockhash();
-      // tx.recentBlockhash = latestBlockhash.blockhash;
-
-      // const signed = await walletProvider.signTransaction(tx);
-
-      // const sig = await connection.sendRawTransaction(
-      //   signed.serialize()
-      // );
-
-      // await connection.confirmTransaction({
-      //   signature: sig,
-      //   blockhash: latestBlockhash.blockhash,
-      //   lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-      // });
-
-      const latestBlockhash = await connection.getLatestBlockhash(
-        "confirmed"
-        //"finalized"
-      );
-
-      tx.recentBlockhash = latestBlockhash.blockhash;
-     // tx.feePayer = walletProvider.publicKey;
-
-      const signed = await walletProvider.signTransaction(tx);
-
-      sig = await connection.sendRawTransaction(
-        signed.serialize(),
-        {
-          skipPreflight: false,
-          preflightCommitment: "confirmed",
+      let payment = loadSolPayment();
+      if (payment && (payment.wallet !== wallet || payment.tier !== currentTier)) {
+        if (payment.signature) {
+          throw new Error(`Your payment for the ${payment.tier} tier from wallet ${payment.wallet.slice(0, 6)}... is still being confirmed. Select that tier and wallet, then click again to finish it.`);
         }
-      );
-
-      console.log("TX SENT:", sig);
-
-    //  const confirmation = await connection.confirmTransaction(
-    //   {
-    //     signature: sig,
-    //     blockhash: latestBlockhash.blockhash,
-    //     lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-    //   },
-    //   "confirmed"
-    // );
-
-
-    console.log("Waiting for confirmation...");
-
-    try {
-      const confirmation = await Promise.race([
-        connection.confirmTransaction(
-          {
-            signature: sig,
-            blockhash: latestBlockhash.blockhash,
-            lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-          },
-          "confirmed"
-        ),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('confirm timeout')), 20000))
-      ]);
-
-      if (confirmation.value?.err) {
-        throw new Error("Transaction failed on-chain");
+        clearSolPayment();
+        payment = null;
       }
 
-    } catch (e) {
-      console.log("Confirm timeout — falling back to signature check...");
+      if (!payment) {
+        const created = await fetch('/api/create-sol-order', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            wallet,
+            tier: currentTier,
+            email
+          })
+        }).then(r => r.json());
 
-      const tx = await connection.getTransaction(sig, {
-        maxSupportedTransactionVersion: 0,
-      });
+        if (created?.error) {
+          throw new Error(created.error);
+        }
 
-      if (!tx) {
-        throw new Error("Transaction not found");
-      }
-
-      // 🔥 THIS is the real check
-      if (tx.meta?.err) {
-        throw new Error("Transaction failed on-chain");
-      }
-
-      // 🔥 THIS confirms SOL actually moved
-      const postBalances = tx.meta.postBalances;
-      const preBalances = tx.meta.preBalances;
-
-      console.log("TX VALID — REAL PAYMENT CONFIRMED");
-
-
-      const status = await connection.getSignatureStatus(sig, {
-        searchTransactionHistory: true,
-      });
-
-      const value = status?.value;
-
-      if (value?.err) {
-        throw new Error("Transaction failed on-chain");
-      }
-
-      if (!value || value.confirmationStatus === "processed") {
-        throw new Error("Transaction not yet confirmed — try again shortly");
-      }
-    }
-
-   // await connection.confirmTransaction(sig, "confirmed");
-
-    // const confirmation = await connection.confirmTransaction(
-    //   {
-    //     signature: sig,
-    //     blockhash: latestBlockhash.blockhash,
-    //     lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-    //   },
-    //   "confirmed"
-    // );
-
-    // if (status.value.err) {
-    //   throw new Error("Transaction failed on-chain");
-    // }
-
-  
-
-    // let confirmed = false;
-
-    // for (let i = 0; i < 15; i++) 
-    // {
-    //   const status = await connection.getSignatureStatuses([sig]);
-    //   const info = status?.value?.[0];
-
-    //   console.log("STATUS:", info);
-
-    //   if (info?.err) {
-    //     throw new Error("Transaction failed on-chain");
-    //   }
-
-    //   if (
-    //       info &&
-    //       (info.confirmationStatus === "confirmed" ||
-    //       info.confirmationStatus === "finalized") &&
-    //       !info.err
-    //     )
-    //     {
-    //       confirmed = true;
-    //       break;
-    //     }
-
-    //     await new Promise(r => setTimeout(r, 2000));
-    // }
-
-    // if (!confirmed) {
-    //   throw new Error(
-    //     "Transaction not confirmed in time"
-    //   );
-    // }
-
-      console.log("SOL PAYMENT SUCCESS:", sig);
-
-      // 🔥 VERIFY PAYMENT ON BACKEND
-      const verify = await fetch('/api/verify-sol-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          signature: sig,
-          orderId: order.orderId,
+        payment = {
+          orderId: created.orderId,
+          lamports: created.lamports,
+          treasury: TREASURY_WALLETS.SolanaOASIS,
           wallet,
-          email,
-          tier: currentTier
-        })
-      });
-
-      const verifyData = await verify.json();
-
-      if (!verify.ok || !verifyData.success) {
-        throw new Error('Payment verification failed: ' + (verifyData.error || 'Unknown error'));
+          tier: currentTier,
+          createdAt: Date.now(),
+          signature: null,
+          lastValidBlockHeight: null
+        };
+        saveSolPayment(payment);
       }
+
+      if (!payment.signature) {
+        const tx = solPaymentTransaction(walletProvider.publicKey, payment);
+        tx.feePayer = walletProvider.publicKey;
+
+        const latestBlockhash = await connection.getLatestBlockhash("confirmed");
+        tx.recentBlockhash = latestBlockhash.blockhash;
+
+        const signed = await walletProvider.signTransaction(tx);
+        const sentSig = await connection.sendRawTransaction(
+          signed.serialize(),
+          {
+            skipPreflight: false,
+            preflightCommitment: "confirmed",
+          }
+        );
+
+        // Stored at once: from here on SOL may move, so this order is never paid twice.
+        payment.signature = sentSig;
+        payment.lastValidBlockHeight = latestBlockhash.lastValidBlockHeight;
+        saveSolPayment(payment);
+        console.log("TX SENT:", sentSig);
+      }
+
+      btn.innerHTML = '<span class="spinner"></span>CONFIRMING PAYMENT...';
+      const outcome = await settleSolPayment(payment);
+
+      if (!outcome.success) {
+        if (outcome.status >= 500) {
+          throw new Error('The payment check failed on the server. Click again to retry; you will not be charged again.');
+        }
+        if (await solPaymentCanNeverSettle(connection, payment)) {
+          payment.signature = null;
+          payment.lastValidBlockHeight = null;
+          saveSolPayment(payment);
+          throw new Error('The payment did not complete on Solana, so no SOL was taken. Click again to pay.');
+        }
+        if (outcome.status === 202) {
+          throw new Error('Your payment was sent and is still being finalized on Solana. Click again in a minute to finish; you will not be charged again.');
+        }
+        clearSolPayment();
+        throw new Error(`Payment verification failed: ${outcome.error || 'Unknown error'}. Payment reference: ${payment.signature}`);
+      }
+
+      console.log("SOL PAYMENT SETTLED:", payment.signature);
+      order = { orderId: payment.orderId };
+      sig = payment.signature;
+      solPaid = true;
     }
 
-    await mint(order.orderId, sig, wallet, email);
+    const minted = await mint(order.orderId, sig, wallet, email);
+    if (minted && solPaid) clearSolPayment();
     // setOasisStatus(`⛓ Minting on ${chain.label}...`, 'var(--cyan)');
     // btn.innerHTML = '<span class="spinner"></span>MINTING ON-CHAIN...';
 
@@ -4189,6 +4123,7 @@ async function mint(orderId, paymentSignature, wallet, email) {
       activationLabel: data.activationLabel || null,
       earlyBird: data.earlyBird || false
     });
+    return true;
 
   } catch(e) {
     errEl.textContent = 'Mint failed: ' + (e.message || 'Unknown error');
@@ -4197,6 +4132,7 @@ async function mint(orderId, paymentSignature, wallet, email) {
     btn.textContent = '🌀 MINT WITH OASIS';
     setOasisStatus('❌ ' + (e.message || 'Mint failed'), 'var(--red)');
     console.log("error in mint function: ", e);
+    return false;
   }
   finally {
     btn.disabled = false;

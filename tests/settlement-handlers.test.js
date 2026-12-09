@@ -315,6 +315,20 @@ test('sol: a paid order is settled by its own mainnet transfer, and repeating th
   assert.ok(settled(again), JSON.stringify(again.body));
 });
 
+test('sol: a transfer that is not final yet gets a pending answer, then settles once final', async () => {
+  const order = await newSolOrder();
+  world.chain.send('mainnet-beta', 'sig-later', transfer({ lamports: order.lamports, memo: order.orderId }), { finalized: false });
+  const early = await call(verifySol, { signature: 'sig-later', orderId: order.orderId });
+  assert.equal(early.statusCode, 202, JSON.stringify(early.body));
+  assert.equal(early.body.pending, true);
+  assert.equal(await orderStatus(order.orderId), 'pending');
+
+  world.chain.finalize('mainnet-beta', 'sig-later');
+  const later = await call(verifySol, { signature: 'sig-later', orderId: order.orderId });
+  assert.ok(settled(later), JSON.stringify(later.body));
+  assert.equal(await orderStatus(order.orderId), 'paid');
+});
+
 // ---- (a) the network and the Stripe account come from the server ----
 
 test('sol: a devnet-only transfer does not settle a production order, whatever the request says', async () => {
