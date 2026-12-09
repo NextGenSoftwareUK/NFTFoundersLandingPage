@@ -467,6 +467,19 @@ function reconnectingRedis(world) {
   return { closeAll: () => clients.forEach((c) => { c.isOpen = false; }), clients };
 }
 
+test('only lib/redisClient.js creates a Redis client, and every lib module loads as CommonJS', () => {
+  const vm = require('node:vm');
+  const Module = require('node:module');
+  const files = ['api', 'lib'].flatMap((dir) => fs.readdirSync(path.join(ROOT, dir))
+    .filter((f) => f.endsWith('.js')).map((f) => `${dir}/${f}`));
+  const code = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const creators = files.filter((rel) => /\bcreateClient\s*\(/.test(code(rel)));
+  assert.deepEqual(creators, ['lib/redisClient.js']);
+  for (const rel of files.filter((f) => f.startsWith('lib/'))) {
+    assert.doesNotThrow(() => new vm.Script(Module.wrap(fs.readFileSync(path.join(ROOT, rel), 'utf8')), { filename: rel }), rel);
+  }
+});
+
 test('oasis, config and sendEmail reconnect after the connection drops', async () => {
   const world = makeWorld();
   const conn = reconnectingRedis(world);
