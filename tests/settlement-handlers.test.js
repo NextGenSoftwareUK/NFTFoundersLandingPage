@@ -513,6 +513,50 @@ for (const [kind, pay] of [['card', payCard], ['sol', paySol]]) {
   });
 }
 
+// ---- order details ----
+
+const storedOrders = () => [...world.redis.m.keys()].filter((k) => /(^|:)order:/.test(k));
+const intentsCreated = () => world.stripe.byKey.sk_live_fake.size + world.stripe.byKey.sk_test_fake.size;
+
+test('card: an order needs a valid wallet, because the NFT is sent to it', async () => {
+  for (const wallet of [undefined, null, '', '   ', 'not-a-wallet', 'O'.repeat(44), BUYER.slice(0, 20), 42]) {
+    const res = await call(createCardOrder, { tier: 'supporter', name: 'Test Buyer', email: 'buyer@example.com', wallet });
+    assert.equal(res.statusCode, 400, `wallet ${JSON.stringify(wallet)}: ${JSON.stringify(res.body)}`);
+  }
+  assert.equal(intentsCreated(), 0, 'no PaymentIntent is created');
+  assert.deepEqual(storedOrders(), []);
+
+  const order = await newCardOrder();
+  assert.equal(JSON.parse(world.redis.m.get(`order:${order.orderId}`)).wallet, BUYER);
+});
+
+test('sol: an order needs a valid wallet', async () => {
+  for (const wallet of [undefined, '', 'not-a-wallet', 'O'.repeat(44)]) {
+    const res = await call(createSolOrder, { wallet, tier: 'supporter', email: 'buyer@example.com' });
+    assert.equal(res.statusCode, 400, `wallet ${JSON.stringify(wallet)}`);
+  }
+  assert.deepEqual(storedOrders(), []);
+});
+
+test('orders accept an apostrophe and the other usual characters before the @', async () => {
+  for (const email of ["o'neil@example.com", 'first.last+tag@example.co.uk', "d'arcy_o-brien!#$%&*=?^`{|}~@example.com"]) {
+    const card = await call(createCardOrder, { tier: 'supporter', name: 'Test Buyer', email, wallet: BUYER });
+    assert.equal(card.statusCode, 200, `${email}: ${JSON.stringify(card.body)}`);
+    const sol = await call(createSolOrder, { wallet: BUYER, tier: 'supporter', email });
+    assert.equal(sol.statusCode, 200, `${email}: ${JSON.stringify(sol.body)}`);
+  }
+});
+
+test('orders refuse an email containing markup characters or spaces', async () => {
+  for (const email of ['<b>@example.com', 'buyer@exa<mple.com', '"buyer"@example.com', 'buyer @example.com', 'buyer@example.com>', 'no-at-sign']) {
+    const card = await call(createCardOrder, { tier: 'supporter', name: 'Test Buyer', email, wallet: BUYER });
+    assert.equal(card.statusCode, 400, email);
+    const sol = await call(createSolOrder, { wallet: BUYER, tier: 'supporter', email });
+    assert.equal(sol.statusCode, 400, email);
+  }
+  assert.deepEqual(storedOrders(), []);
+});
+
 // ---- (d) a card order is never settled by a SOL transfer ----
 
 test('sol: a zero-lamport transfer does not settle a card order', async () => {
