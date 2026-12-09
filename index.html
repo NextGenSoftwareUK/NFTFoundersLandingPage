@@ -2442,7 +2442,8 @@ function openModal(tier) {
     return;
   }
   currentTier = tier;
-  _fiatSession = null;
+  // A paid card order that has not minted yet is kept for its tier, so reopening does not pay again.
+  if (!(_fiatSession && _fiatSession.paymentIntentId && _fiatSession.tier === tier)) _fiatSession = null;
   const t = TIERS[tier];
   document.getElementById('modalBadge').textContent  = t.badge;
   document.getElementById('modalBadge').style.cssText = t.badgeStyle;
@@ -3368,12 +3369,13 @@ async function handleFiatPayment() {
         return;
       }
 
-      _fiatSession = { clientSecret: data.clientSecret, orderId: data.orderId };
+      _fiatSession = { clientSecret: data.clientSecret, orderId: data.orderId, tier: currentTier, paymentIntentId: null };
     } else {
       console.log('[fiat] reusing existing PaymentIntent for this modal session');
     }
 
-    const { clientSecret, orderId: fiatOrderId } = _fiatSession;
+    const session = _fiatSession;
+    const { clientSecret, orderId: fiatOrderId } = session;
 
     // 2. Confirm payment (THIS is the ONLY Stripe call you need)
     // const { error, paymentIntent } = await stripe.confirmPayment({
@@ -3385,22 +3387,28 @@ async function handleFiatPayment() {
     //   redirect: 'if_required'
     // });
 
-    const { error, paymentIntent } = await stripe.confirmCardPayment(clientSecret, {
-      payment_method: {
-        card: cardElement,
-        billing_details: {
-          name,
-          email
+    // Once the card is charged, the session remembers it: a retry mints this order and never pays again.
+    if (!session.paymentIntentId) {
+      const { error, paymentIntent } = await stripe.confirmCardPayment(clientSecret, {
+        payment_method: {
+          card: cardElement,
+          billing_details: {
+            name,
+            email
+          }
         }
-      }
-    });
+      });
 
-    if (error) {
-      errEl.textContent = error.message;
-      return;
+      // Stripe answers a repeated confirmation of a paid intent with an error that carries the paid intent.
+      const paid = paymentIntent || (error && error.payment_intent && error.payment_intent.status === 'succeeded' ? error.payment_intent : null);
+      if (!paid) {
+        errEl.textContent = (error && error.message) || 'Payment failed.';
+        return;
+      }
+      session.paymentIntentId = paid.id;
+      console.log("paymentIntent=", paid);
     }
 
-    console.log("paymentIntent=", paymentIntent);
     console.log("calling mint function...");
     currentOasisChain = "SolanaOASIS";
 
@@ -3408,13 +3416,17 @@ async function handleFiatPayment() {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      paymentIntentId: paymentIntent.id,
+      paymentIntentId: session.paymentIntentId,
       orderId: fiatOrderId
     })
   });
 
-  _fiatSession = null; // clear so a re-open of the modal starts fresh
-  await mint(fiatOrderId, paymentIntent.id, wallet, email);
+  // The session is cleared only when the mint succeeds, so a retry mints this paid order.
+  if (await mint(fiatOrderId, session.paymentIntentId, wallet, email)) {
+    _fiatSession = null;
+  } else {
+    errEl.textContent = 'Your card payment went through, but minting did not finish. Click again to retry the mint; you will not be charged again.';
+  }
 
     // if (paymentIntent.status === "succeeded") {
 
