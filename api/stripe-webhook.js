@@ -2,11 +2,17 @@ const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, stripeSecretKey, stripeWebhookSecret } = require('../lib/serverConfig');
 const { settleCardPayment } = require('../lib/payments');
 
-async function readRawBody(req) {
-  if (Buffer.isBuffer(req.rawBody)) return req.rawBody;
-  const chunks = [];
-  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  return Buffer.concat(chunks);
+// Reads the body through the 'data' and 'end' events. The Vercel Node runtime reads the request
+// before the handler runs and replays it only through those events (and read()), so iterating
+// the request stream would find it already ended and return no bytes.
+function readRawBody(req) {
+  if (Buffer.isBuffer(req.rawBody)) return Promise.resolve(req.rawBody);
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
 function createHandler(deps = {}) {
