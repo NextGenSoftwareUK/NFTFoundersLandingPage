@@ -205,3 +205,23 @@ test('sol: transfers are read at finalized commitment and must follow the order'
   assert.equal(r.ok, false);
   assert.equal(calls[0].opts.commitment, 'finalized');
 });
+
+test('sol: a chain lookup that fails is not a refusal: the answer is 503 and the order stays payable', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder());
+  const tx = H.transferTx({ lamports: 1_000_000_000 });
+  let rpcDown = true;
+  const connection = {
+    async getParsedTransaction() { if (rpcDown) throw new Error('429 Too Many Requests'); return tx; }
+  };
+  const args = { redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' };
+  const first = await verifySolOrderPayment(args);
+  assert.equal(first.status, 503, JSON.stringify(first.body));
+  assert.equal(first.body.success, false);
+  assert.doesNotMatch(String(first.body.error), /429/);
+  assert.equal(JSON.parse(await redis.get('order:o1')).status, 'pending');
+  assert.equal(await redis.get('sol_sig:s1'), null);
+  rpcDown = false;
+  assert.equal((await verifySolOrderPayment(args)).status, 200);
+  assert.equal(JSON.parse(await redis.get('order:o1')).status, 'paid');
+});
