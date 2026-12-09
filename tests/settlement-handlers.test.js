@@ -15,6 +15,7 @@ const ROOT = path.resolve(__dirname, '..');
 const TREASURY = 'Treasury' + '1'.repeat(36);
 const BUYER = 'Buyer' + '1'.repeat(39);
 const SYSTEM_PROGRAM = '1'.repeat(32);
+const MEMO_PROGRAM = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 
 // ---- server configuration: a production deployment ----
 delete process.env.TEST_MODE;
@@ -29,16 +30,49 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 // ---- in-memory world shared by the stand-in modules ----
 const world = { redis: null, stripe: null, chain: null };
 
+// The compare-and-set script the settlement code sends with EVAL (absent in older trees).
+function compareAndSetScript() {
+  try { return require(path.join(ROOT, 'lib', 'payments.js')).COMPARE_AND_SET; } catch { return undefined; }
+}
+
+const isPaidOrderWrite = (key, value) => {
+  if (!/(^|:)order:/.test(key)) return false;
+  try { return JSON.parse(value).status === 'paid'; } catch { return false; }
+};
+
 class MemoryRedis {
-  constructor() { this.m = new Map(); }
+  constructor() {
+    this.m = new Map();
+    // Runs once, just before the next write that marks an order paid (it may throw or change the store).
+    this.beforePaidWrite = null;
+  }
+  async takeHook(key, value) {
+    if (this.beforePaidWrite && isPaidOrderWrite(key, value)) {
+      const hook = this.beforePaidWrite;
+      this.beforePaidWrite = null;
+      await hook(key, this);
+    }
+  }
   async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
   async set(k, v, opts = {}) {
+    await this.takeHook(k, String(v));
     if (opts && opts.NX && this.m.has(k)) return null;
     this.m.set(k, String(v));
     return 'OK';
   }
   async setEx(k, _ttl, v) { this.m.set(k, String(v)); return 'OK'; }
   async del(k) { return this.m.delete(k) ? 1 : 0; }
+  // EVAL of the compare-and-set script: replace the key only while it still holds the expected value.
+  async sendCommand(args) {
+    const [cmd, script, numKeys, key, expected, next] = args.map(String);
+    if (cmd !== 'EVAL' || numKeys !== '1' || script !== compareAndSetScript()) {
+      throw new Error(`unsupported command: ${cmd}`);
+    }
+    await this.takeHook(key, next);
+    if (this.m.get(key) !== expected) return 0;
+    this.m.set(key, next);
+    return 1;
+  }
 }
 
 // One client object for every createClient() call; it forwards to the current test's store.
@@ -50,7 +84,8 @@ const redisClient = {
   get: (...a) => world.redis.get(...a),
   set: (...a) => world.redis.set(...a),
   setEx: (...a) => world.redis.setEx(...a),
-  del: (...a) => world.redis.del(...a)
+  del: (...a) => world.redis.del(...a),
+  sendCommand: (...a) => world.redis.sendCommand(...a)
 };
 const fakeRedisModule = { createClient: () => redisClient };
 
@@ -107,10 +142,12 @@ function FakeStripe(key) {
 }
 FakeStripe.default = FakeStripe;
 
-// Two Solana clusters. A transaction exists only on the cluster it was sent to.
+// Two Solana clusters. A transaction exists only on the cluster it was sent to, and is
+// visible at finalized commitment only once it has been finalized.
 class Chain {
   constructor() { this.ledgers = { 'mainnet-beta': new Map(), devnet: new Map() }; this.opened = []; }
-  send(cluster, signature, tx) { this.ledgers[cluster].set(signature, tx); }
+  send(cluster, signature, tx, { finalized = true } = {}) { this.ledgers[cluster].set(signature, { tx, finalized }); }
+  finalize(cluster, signature) { this.ledgers[cluster].get(signature).finalized = true; }
 }
 
 class FakeConnection {
@@ -118,9 +155,10 @@ class FakeConnection {
     this.cluster = /devnet/.test(String(endpoint)) ? 'devnet' : 'mainnet-beta';
     world.chain.opened.push(this.cluster);
   }
-  async getParsedTransaction(signature) {
-    const tx = world.chain.ledgers[this.cluster].get(signature);
-    return tx ? clone(tx) : null;
+  async getParsedTransaction(signature, opts = {}) {
+    const entry = world.chain.ledgers[this.cluster].get(signature);
+    if (!entry || (opts.commitment === 'finalized' && !entry.finalized)) return null;
+    return clone(entry.tx);
   }
   async getTransaction(signature) { return this.getParsedTransaction(signature); }
 }
@@ -209,7 +247,12 @@ async function orderStatus(orderId) {
   return raw ? JSON.parse(raw).status : null;
 }
 
-function transfer({ from = BUYER, to = TREASURY, lamports, blockTime = Math.floor(Date.now() / 1000) }) {
+// A parsed SOL transfer as getParsedTransaction returns it; `memo` adds a top-level memo instruction.
+function transfer({ from = BUYER, to = TREASURY, lamports, memo, blockTime = Math.floor(Date.now() / 1000) }) {
+  const instructions = [
+    { program: 'system', programId: SYSTEM_PROGRAM, parsed: { type: 'transfer', info: { source: from, destination: to, lamports } } }
+  ];
+  if (memo !== undefined) instructions.push({ program: 'spl-memo', programId: MEMO_PROGRAM, parsed: memo });
   return {
     slot: 1,
     blockTime,
@@ -226,9 +269,7 @@ function transfer({ from = BUYER, to = TREASURY, lamports, blockTime = Math.floo
           { pubkey: to, signer: false, writable: true },
           { pubkey: SYSTEM_PROGRAM, signer: false, writable: false }
         ],
-        instructions: [
-          { program: 'system', programId: SYSTEM_PROGRAM, parsed: { type: 'transfer', info: { source: from, destination: to, lamports } } }
-        ]
+        instructions
       }
     }
   };
@@ -266,7 +307,7 @@ test('card: a paid order is settled by its own PaymentIntent', async () => {
 
 test('sol: a paid order is settled by its own mainnet transfer, and repeating the check is harmless', async () => {
   const order = await newSolOrder();
-  world.chain.send('mainnet-beta', 'sig-paid', transfer({ lamports: order.lamports }));
+  world.chain.send('mainnet-beta', 'sig-paid', transfer({ lamports: order.lamports, memo: order.orderId }));
   const first = await call(verifySol, { signature: 'sig-paid', orderId: order.orderId });
   assert.ok(settled(first), JSON.stringify(first.body));
   assert.equal(await orderStatus(order.orderId), 'paid');
@@ -278,11 +319,25 @@ test('sol: a paid order is settled by its own mainnet transfer, and repeating th
 
 test('sol: a devnet-only transfer does not settle a production order, whatever the request says', async () => {
   const order = await newSolOrder();
-  world.chain.send('devnet', 'sig-devnet', transfer({ lamports: order.lamports }));
+  world.chain.send('devnet', 'sig-devnet', transfer({ lamports: order.lamports, memo: order.orderId }));
   const res = await call(verifySol, { signature: 'sig-devnet', orderId: order.orderId, testMode: true });
   assert.equal(settled(res), false, JSON.stringify(res.body));
   assert.equal(await orderStatus(order.orderId), 'pending');
   assert.deepEqual(world.chain.opened, ['mainnet-beta']);
+});
+
+test('sol: a production deployment configured for devnet settles nothing and does not query devnet', async () => {
+  const order = await newSolOrder();
+  world.chain.send('devnet', 'sig-devnet', transfer({ lamports: order.lamports, memo: order.orderId }));
+  process.env.SOLANA_CLUSTER = 'devnet';
+  try {
+    const res = await call(verifySol, { signature: 'sig-devnet', orderId: order.orderId });
+    assert.equal(settled(res), false, JSON.stringify(res.body));
+  } finally {
+    delete process.env.SOLANA_CLUSTER;
+  }
+  assert.equal(await orderStatus(order.orderId), 'pending');
+  assert.ok(!world.chain.opened.includes('devnet'), 'devnet was queried');
 });
 
 test('card: a test-card payment does not settle a production order, whatever the request says', async () => {
@@ -331,7 +386,7 @@ test('sol: one transfer signature does not settle two orders', async () => {
   const first = await newSolOrder();
   const second = await newSolOrder();
   assert.equal(second.lamports, first.lamports);
-  world.chain.send('mainnet-beta', 'sig-once', transfer({ lamports: first.lamports }));
+  world.chain.send('mainnet-beta', 'sig-once', transfer({ lamports: first.lamports, memo: first.orderId }));
 
   assert.ok(settled(await call(verifySol, { signature: 'sig-once', orderId: first.orderId })));
   const res = await call(verifySol, { signature: 'sig-once', orderId: second.orderId });
@@ -343,7 +398,7 @@ test('sol: one transfer signature does not settle two orders', async () => {
 
 test('sol: a zero-lamport transfer does not settle a card order', async () => {
   const order = await newCardOrder({ tier: 'genesis' });
-  world.chain.send('mainnet-beta', 'sig-zero', transfer({ lamports: 0 }));
+  world.chain.send('mainnet-beta', 'sig-zero', transfer({ lamports: 0, memo: order.orderId }));
   const res = await call(verifySol, { signature: 'sig-zero', orderId: order.orderId });
   assert.equal(settled(res), false, JSON.stringify(res.body));
   assert.equal(await orderStatus(order.orderId), 'pending');

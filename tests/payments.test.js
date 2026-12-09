@@ -15,8 +15,15 @@ const stripeWith = (pi) => ({ paymentIntents: { retrieve: async () => pi } });
 test('solana cluster follows server configuration', () => {
   assert.equal(solanaCluster({}), 'mainnet-beta');
   assert.equal(solanaCluster({ TEST_MODE: 'true' }), 'devnet');
-  assert.equal(solanaCluster({ SOLANA_CLUSTER: 'devnet' }), 'devnet');
+  assert.equal(solanaCluster({ SOLANA_CLUSTER: 'devnet', TEST_MODE: 'true' }), 'devnet');
+  assert.equal(solanaCluster({ SOLANA_CLUSTER: 'mainnet-beta', TEST_MODE: 'true' }), 'mainnet-beta');
   assert.throws(() => solanaCluster({ SOLANA_CLUSTER: 'testnet' }));
+});
+
+test('devnet is refused unless the deployment is in test mode', () => {
+  for (const TEST_MODE of [undefined, 'false', '0', 'TRUE', '1']) {
+    assert.throws(() => solanaCluster({ SOLANA_CLUSTER: 'devnet', TEST_MODE }), /TEST_MODE/);
+  }
 });
 
 test('stripe key follows server configuration', () => {
