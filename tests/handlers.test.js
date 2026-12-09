@@ -23,11 +23,11 @@ async function setup(order, redisInit = {}, worldOpts) {
 }
 
 // The client request carries both the order id and a client-built payload; only the order may decide the mint.
-const hostileBody = (orderId = 'o1') => ({
+const clientBuiltBody = (orderId = 'o1') => ({
   orderId,
   payload: {
     MetaData: { orderId, tier: 'genesis' },
-    Title: 'Genesis', JSONMetaDataURL: 'https://attacker.example/meta.json', ImageUrl: 'https://attacker.example/i.png',
+    Title: 'Genesis', JSONMetaDataURL: 'https://elsewhere.example/meta.json', ImageUrl: 'https://elsewhere.example/i.png',
     NumberToMint: 5, SendToAddressAfterMinting: H.OTHER,
     OnChainProvider: { name: 'EthereumOASIS' }, NFTStandardType: { name: 'ERC721' }
   }
@@ -37,14 +37,14 @@ const hostileBody = (orderId = 'o1') => ({
 
 test('mint uses the order tier, metadata, quantity, chain and recipient, not the request', async () => {
   const { world, oasis } = await setup(paidOrder());
-  const res = await call(oasis, hostileBody());
+  const res = await call(oasis, clientBuiltBody());
   assert.equal(res.code, 200);
   assert.equal(world.mints.length, 1);
   const p = world.mints[0];
   assert.equal(p.NumberToMint, 1);
   assert.equal(p.MetaData.tier, 'supporter');
-  assert.doesNotMatch(p.JSONMetaDataURL, /attacker/);
-  assert.doesNotMatch(p.ImageUrl, /attacker/);
+  assert.doesNotMatch(p.JSONMetaDataURL, /elsewhere/);
+  assert.doesNotMatch(p.ImageUrl, /elsewhere/);
   assert.equal(p.SendToAddressAfterMinting, H.BUYER);
   assert.equal(p.OnChainProvider, 'SolanaOASIS');
   assert.equal(p.NFTStandardType, 'SPL');
@@ -52,14 +52,14 @@ test('mint uses the order tier, metadata, quantity, chain and recipient, not the
 
 test('the supply counter moves for the order tier only', async () => {
   const { world, oasis } = await setup(paidOrder());
-  await call(oasis, hostileBody());
+  await call(oasis, clientBuiltBody());
   assert.equal(await world.redis.get('mint_count:supporter'), '1');
   assert.equal(await world.redis.get('mint_count:genesis'), null);
 });
 
 test('an order that is not paid does not mint', async () => {
   const { world, oasis } = await setup(paidOrder({ status: 'pending' }));
-  const res = await call(oasis, hostileBody());
+  const res = await call(oasis, clientBuiltBody());
   assert.equal(res.code, 403);
   assert.equal(world.mints.length, 0);
 });
@@ -267,8 +267,8 @@ test('sendEmail does not relay caller-supplied content to an arbitrary recipient
   global.fetch = world.fetch;
   const handler = world.handler('api/sendEmail.js');
   const res = await call(handler, {
-    email: 'victim@example.com', tierTitle: 'Genesis', chain: '<img src=x onerror=alert(1)>',
-    activationUrl: 'https://phish.example/activate', activationLabel: 'Activate'
+    email: 'someone@example.com', tierTitle: 'Genesis', chain: '<img src=x onerror=alert(1)>',
+    activationUrl: 'https://elsewhere.example/activate', activationLabel: 'Activate'
   }, { headers: { origin: 'https://oportal.oasisomniverse.one' } });
   assert.ok(res.code >= 400);
   assert.equal(resendCalls(world).length, 0);
@@ -291,7 +291,7 @@ test('resend-confirmation sends only to the order email', async () => {
   global.fetch = world.fetch;
   await world.redis.set('order:m1', JSON.stringify({ orderId: 'm1', status: 'minted', tier: 'core', email: BUYER_EMAIL, mintTx: 'tx1' }));
   const handler = world.handler('api/sendEmail.js');
-  const res = await call(handler, { action: 'resend-confirmation', orderId: 'm1', secret: 's3cret', email: 'victim@example.com' });
+  const res = await call(handler, { action: 'resend-confirmation', orderId: 'm1', secret: 's3cret', email: 'someone@example.com' });
   assert.equal(res.code, 200);
   const sent = resendCalls(world);
   assert.equal(sent.length, 1);
