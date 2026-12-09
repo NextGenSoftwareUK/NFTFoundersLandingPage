@@ -93,6 +93,23 @@ test('a failed mint releases its place and the order can be retried', async () =
   assert.equal(world.mints.length, 2);
 });
 
+test('a completed mint keeps its place when saving the result fails', async () => {
+  const { world, oasis } = await setup(paidOrder());
+  const realSet = world.redis.set.bind(world.redis);
+  let failed = false;
+  world.redis.set = async (k, v, o) => {
+    if (!failed && k === 'order:o1' && /"status":"minted"/.test(String(v))) { failed = true; throw new Error('write failed'); }
+    return realSet(k, v, o);
+  };
+  const body = { orderId: 'o1' };
+  await call(oasis, body);
+  assert.equal(world.mints.length, 1);
+  assert.equal(await world.redis.get('mint_count:supporter'), '1');
+  assert.notEqual(JSON.parse(await world.redis.get('order:o1')).status, 'paid');
+  await call(oasis, body);
+  assert.equal(world.mints.length, 1);
+});
+
 // ---- one paid order mints once ----
 
 test('two parallel mint calls for one order mint once', async () => {
