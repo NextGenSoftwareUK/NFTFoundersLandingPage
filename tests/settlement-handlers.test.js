@@ -1,0 +1,417 @@
+// Handler-level settlement checks.
+//
+// The real api handlers are loaded with in-memory stand-ins for Redis, Stripe and the
+// Solana RPC, installed in require.cache before any handler is required, so nothing
+// leaves the process. Every value here is a fake.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const Module = require('node:module');
+
+const ROOT = path.resolve(__dirname, '..');
+
+const TREASURY = 'Treasury' + '1'.repeat(36);
+const BUYER = 'Buyer' + '1'.repeat(39);
+const SYSTEM_PROGRAM = '1'.repeat(32);
+
+// ---- server configuration: a production deployment ----
+delete process.env.TEST_MODE;
+delete process.env.SOLANA_CLUSTER;
+process.env.STRIPE_SECRET_KEY_LIVE = 'sk_live_fake';
+process.env.STRIPE_SECRET_KEY_TEST = 'sk_test_fake';
+process.env.TREASURY_WALLET_SOL = TREASURY;
+process.env.REDIS_URL = 'redis://fake.invalid:6379';
+
+const clone = (v) => JSON.parse(JSON.stringify(v));
+
+// ---- in-memory world shared by the stand-in modules ----
+const world = { redis: null, stripe: null, chain: null };
+
+class MemoryRedis {
+  constructor() { this.m = new Map(); }
+  async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
+  async set(k, v, opts = {}) {
+    if (opts && opts.NX && this.m.has(k)) return null;
+    this.m.set(k, String(v));
+    return 'OK';
+  }
+  async setEx(k, _ttl, v) { this.m.set(k, String(v)); return 'OK'; }
+  async del(k) { return this.m.delete(k) ? 1 : 0; }
+}
+
+// One client object for every createClient() call; it forwards to the current test's store.
+const redisClient = {
+  isOpen: true,
+  isReady: true,
+  on() { return redisClient; },
+  async connect() { return redisClient; },
+  get: (...a) => world.redis.get(...a),
+  set: (...a) => world.redis.set(...a),
+  setEx: (...a) => world.redis.setEx(...a),
+  del: (...a) => world.redis.del(...a)
+};
+const fakeRedisModule = { createClient: () => redisClient };
+
+// Two Stripe accounts, keyed by secret key. A PaymentIntent exists only in the account that created it.
+class StripeAccounts {
+  constructor() { this.seq = 0; this.byKey = { sk_live_fake: new Map(), sk_test_fake: new Map() }; }
+  account(key) {
+    const a = this.byKey[key];
+    if (!a) throw new Error('Stripe key is not configured');
+    return a;
+  }
+  find(id) {
+    for (const [key, a] of Object.entries(this.byKey)) if (a.has(id)) return { key, pi: a.get(id) };
+    return null;
+  }
+  // The buyer completes a card payment for this intent.
+  pay(id) { this.find(id).pi.status = 'succeeded'; }
+  // A test card completes the payment only for an intent in the test account.
+  payWithTestCard(id) {
+    const pi = this.byKey.sk_test_fake.get(id);
+    if (pi) pi.status = 'succeeded';
+  }
+}
+
+function FakeStripe(key) {
+  const account = world.stripe.account(key);
+  return {
+    paymentIntents: {
+      async create(params) {
+        const id = `pi_fake_${++world.stripe.seq}`;
+        const pi = {
+          id,
+          object: 'payment_intent',
+          status: 'requires_payment_method',
+          client_secret: `${id}_secret_fake`,
+          amount: params.amount,
+          currency: params.currency,
+          metadata: { ...(params.metadata || {}) }
+        };
+        account.set(id, pi);
+        return clone(pi);
+      },
+      async retrieve(id) {
+        const pi = account.get(id);
+        if (!pi) {
+          const e = new Error(`No such payment_intent: '${id}'`);
+          e.statusCode = 404;
+          throw e;
+        }
+        return clone(pi);
+      }
+    }
+  };
+}
+FakeStripe.default = FakeStripe;
+
+// Two Solana clusters. A transaction exists only on the cluster it was sent to.
+class Chain {
+  constructor() { this.ledgers = { 'mainnet-beta': new Map(), devnet: new Map() }; this.opened = []; }
+  send(cluster, signature, tx) { this.ledgers[cluster].set(signature, tx); }
+}
+
+class FakeConnection {
+  constructor(endpoint) {
+    this.cluster = /devnet/.test(String(endpoint)) ? 'devnet' : 'mainnet-beta';
+    world.chain.opened.push(this.cluster);
+  }
+  async getParsedTransaction(signature) {
+    const tx = world.chain.ledgers[this.cluster].get(signature);
+    return tx ? clone(tx) : null;
+  }
+  async getTransaction(signature) { return this.getParsedTransaction(signature); }
+}
+
+class FakePublicKey {
+  constructor(v) { this.v = String(v); }
+  toString() { return this.v; }
+  toBase58() { return this.v; }
+}
+
+const fakeWeb3Module = { Connection: FakeConnection, PublicKey: FakePublicKey, LAMPORTS_PER_SOL: 1e9 };
+
+// ---- install the stand-ins before any handler is required ----
+const stubs = { redis: fakeRedisModule, stripe: FakeStripe, '@solana/web3.js': fakeWeb3Module };
+for (const [name, exports] of Object.entries(stubs)) {
+  const id = `stub:${name}`;
+  const m = new Module(id);
+  m.filename = id;
+  m.loaded = true;
+  m.exports = exports;
+  require.cache[id] = m;
+}
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  if (Object.prototype.hasOwnProperty.call(stubs, request)) return `stub:${request}`;
+  return resolveFilename.call(this, request, ...rest);
+};
+
+// Some handlers are written with `import` / `export default`, which the deployment build compiles
+// to CommonJS. Apply the same conversion here so those files load under node:test.
+function toCommonJs(src) {
+  return src
+    .replace(/^\s*import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"];?/gm,
+      (_, names, mod) => `const {${names.replace(/\s+as\s+/g, ': ')}} = require('${mod}');`)
+    .replace(/^\s*import\s+(\w+)\s+from\s+['"]([^'"]+)['"];?/gm,
+      (_, name, mod) => `const ${name} = require('${mod}');`)
+    .replace(/^export\s+default\s+/m, 'module.exports = ');
+}
+const loadJs = Module._extensions['.js'];
+Module._extensions['.js'] = function (module, filename) {
+  const inProject = filename.startsWith(ROOT + path.sep) &&
+    !filename.includes(`${path.sep}node_modules${path.sep}`) &&
+    !filename.startsWith(path.join(ROOT, 'tests') + path.sep);
+  if (inProject) {
+    const src = fs.readFileSync(filename, 'utf8');
+    if (/^\s*(import\s.+\sfrom\s|export\s+default\s)/m.test(src)) return module._compile(toCommonJs(src), filename);
+  }
+  return loadJs(module, filename);
+};
+
+function loadHandler(rel) {
+  const mod = require(path.join(ROOT, rel));
+  return typeof mod === 'function' ? mod : mod.default;
+}
+
+const createCardOrder = loadHandler('api/createPayment.js');
+const verifyCard = loadHandler('api/verify-card-payment.js');
+const createSolOrder = loadHandler('api/create-sol-order.js');
+const verifySol = loadHandler('api/verify-sol-payment.js');
+
+// ---- request helpers ----
+async function call(handler, body) {
+  const res = {
+    statusCode: 200,
+    body: undefined,
+    status(c) { this.statusCode = c; return this; },
+    json(b) { this.body = b; return this; },
+    send(b) { this.body = b; return this; },
+    end() { return this; },
+    setHeader() {}
+  };
+  const saved = { log: console.log, warn: console.warn, error: console.error };
+  console.log = console.warn = console.error = () => {};
+  try {
+    await handler({ method: 'POST', headers: { 'content-type': 'application/json' }, query: {}, body }, res);
+  } finally {
+    Object.assign(console, saved);
+  }
+  return res;
+}
+
+const settled = (res) => res.statusCode < 400 && !!res.body && res.body.success === true;
+
+async function orderStatus(orderId) {
+  const raw = await world.redis.get(`order:${orderId}`);
+  return raw ? JSON.parse(raw).status : null;
+}
+
+function transfer({ from = BUYER, to = TREASURY, lamports, blockTime = Math.floor(Date.now() / 1000) }) {
+  return {
+    slot: 1,
+    blockTime,
+    meta: {
+      err: null,
+      fee: 5000,
+      preBalances: [50_000_000_000, 1_000_000_000, 1],
+      postBalances: [50_000_000_000 - lamports - 5000, 1_000_000_000 + lamports, 1]
+    },
+    transaction: {
+      message: {
+        accountKeys: [
+          { pubkey: from, signer: true, writable: true },
+          { pubkey: to, signer: false, writable: true },
+          { pubkey: SYSTEM_PROGRAM, signer: false, writable: false }
+        ],
+        instructions: [
+          { program: 'system', programId: SYSTEM_PROGRAM, parsed: { type: 'transfer', info: { source: from, destination: to, lamports } } }
+        ]
+      }
+    }
+  };
+}
+
+async function newCardOrder(over = {}) {
+  const res = await call(createCardOrder, { tier: 'supporter', name: 'Test Buyer', email: 'buyer@example.com', wallet: BUYER, ...over });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  return res.body;
+}
+
+async function newSolOrder(over = {}) {
+  const res = await call(createSolOrder, { wallet: BUYER, tier: 'supporter', email: 'buyer@example.com', ...over });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const lamports = res.body.lamports ?? Math.round(res.body.priceSOL * 1e9);
+  return { ...res.body, lamports };
+}
+
+test.beforeEach(() => {
+  world.redis = new MemoryRedis();
+  world.redis.m.set('sol:price:usd', '149');
+  world.stripe = new StripeAccounts();
+  world.chain = new Chain();
+});
+
+// ---- the normal buyer flows ----
+
+test('card: a paid order is settled by its own PaymentIntent', async () => {
+  const order = await newCardOrder();
+  world.stripe.pay(order.paymentIntentId);
+  const res = await call(verifyCard, { paymentIntentId: order.paymentIntentId, orderId: order.orderId });
+  assert.ok(settled(res), JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'paid');
+});
+
+test('sol: a paid order is settled by its own mainnet transfer, and repeating the check is harmless', async () => {
+  const order = await newSolOrder();
+  world.chain.send('mainnet-beta', 'sig-paid', transfer({ lamports: order.lamports }));
+  const first = await call(verifySol, { signature: 'sig-paid', orderId: order.orderId });
+  assert.ok(settled(first), JSON.stringify(first.body));
+  assert.equal(await orderStatus(order.orderId), 'paid');
+  const again = await call(verifySol, { signature: 'sig-paid', orderId: order.orderId });
+  assert.ok(settled(again), JSON.stringify(again.body));
+});
+
+// ---- (a) the network and the Stripe account come from the server ----
+
+test('sol: a devnet-only transfer does not settle a production order, whatever the request says', async () => {
+  const order = await newSolOrder();
+  world.chain.send('devnet', 'sig-devnet', transfer({ lamports: order.lamports }));
+  const res = await call(verifySol, { signature: 'sig-devnet', orderId: order.orderId, testMode: true });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'pending');
+  assert.deepEqual(world.chain.opened, ['mainnet-beta']);
+});
+
+test('card: a test-card payment does not settle a production order, whatever the request says', async () => {
+  const order = await newCardOrder({ tier: 'genesis', testMode: true });
+  world.stripe.payWithTestCard(order.paymentIntentId);
+  const res = await call(verifyCard, { paymentIntentId: order.paymentIntentId, orderId: order.orderId, testMode: true });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'pending');
+  assert.equal(world.stripe.find(order.paymentIntentId).key, 'sk_live_fake');
+});
+
+// ---- (b) a PaymentIntent settles only the order it was created for ----
+
+test('card: one succeeded PaymentIntent does not settle a second order', async () => {
+  const paid = await newCardOrder();
+  world.stripe.pay(paid.paymentIntentId);
+  assert.ok(settled(await call(verifyCard, { paymentIntentId: paid.paymentIntentId, orderId: paid.orderId })));
+
+  const second = await newCardOrder({ tier: 'genesis' });
+  const res = await call(verifyCard, { paymentIntentId: paid.paymentIntentId, orderId: second.orderId });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(second.orderId), 'pending');
+});
+
+async function settleWithChangedIntent(change) {
+  const order = await newCardOrder({ tier: 'genesis' });
+  const { pi } = world.stripe.find(order.paymentIntentId);
+  change(pi);
+  pi.status = 'succeeded';
+  const res = await call(verifyCard, { paymentIntentId: order.paymentIntentId, orderId: order.orderId });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'pending');
+}
+
+test('card: an intent carrying another order id does not settle the order', async () => {
+  await settleWithChangedIntent((pi) => { pi.metadata.orderId = 'another-order'; });
+});
+
+test('card: an intent for a different amount does not settle the order', async () => {
+  await settleWithChangedIntent((pi) => { pi.amount = 100; });
+});
+
+// ---- (c) a Solana signature settles one order ----
+
+test('sol: one transfer signature does not settle two orders', async () => {
+  const first = await newSolOrder();
+  const second = await newSolOrder();
+  assert.equal(second.lamports, first.lamports);
+  world.chain.send('mainnet-beta', 'sig-once', transfer({ lamports: first.lamports }));
+
+  assert.ok(settled(await call(verifySol, { signature: 'sig-once', orderId: first.orderId })));
+  const res = await call(verifySol, { signature: 'sig-once', orderId: second.orderId });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(second.orderId), 'pending');
+});
+
+// ---- (d) a card order is never settled by a SOL transfer ----
+
+test('sol: a zero-lamport transfer does not settle a card order', async () => {
+  const order = await newCardOrder({ tier: 'genesis' });
+  world.chain.send('mainnet-beta', 'sig-zero', transfer({ lamports: 0 }));
+  const res = await call(verifySol, { signature: 'sig-zero', orderId: order.orderId });
+  assert.equal(settled(res), false, JSON.stringify(res.body));
+  assert.equal(await orderStatus(order.orderId), 'pending');
+});
+
+// ---- (e) the admin dashboard shows stored text as text ----
+
+function makeElement(id) {
+  return {
+    id, innerHTML: '', textContent: '', value: '', className: '', disabled: false, style: {}, dataset: {},
+    classList: { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } },
+    addEventListener() {}, removeEventListener() {}, appendChild() {}, remove() {}, focus() {}, scrollIntoView() {},
+    querySelector() { return makeElement(); }, querySelectorAll() { return []; }, closest() { return null; }
+  };
+}
+
+// Runs admin.html's scripts (inline and local src) in a minimal page and calls its render().
+function renderAdminPage(data) {
+  const page = fs.readFileSync(path.join(ROOT, 'admin.html'), 'utf8');
+  const elements = new Map();
+  const byId = (id) => { if (!elements.has(id)) elements.set(id, makeElement(id)); return elements.get(id); };
+  const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout, clearTimeout,
+    document: {
+      getElementById: byId, querySelector: () => makeElement(), querySelectorAll: () => [],
+      createElement: () => makeElement(), addEventListener() {}, body: makeElement('body')
+    },
+    sessionStorage: storage, localStorage: storage,
+    navigator: { clipboard: { writeText: async () => {} } },
+    location: { reload() {} },
+    fetch: () => new Promise(() => {}),
+    addEventListener() {}
+  };
+  ctx.window = ctx;
+  ctx.self = ctx;
+  vm.createContext(ctx);
+  for (const m of page.matchAll(/<script(?:\s+src="([^"]+)")?\s*>([\s\S]*?)<\/script>/g)) {
+    const code = m[1] ? fs.readFileSync(path.join(ROOT, m[1]), 'utf8') : m[2];
+    vm.runInContext(code, ctx, { filename: m[1] || 'admin.html' });
+  }
+  ctx.render(data);
+  return byId('main-content').innerHTML;
+}
+
+test('admin: stored wallet, email, status and waitlist text are rendered as text', () => {
+  const wallet = '<img src=x onerror=alert(1)>';
+  const email = '"><svg onload=alert(2)>@example.com';
+  const waitlistEntry = '<script>alert(3)</script>@example.com';
+  const warning = '<iframe srcdoc=x></iframe>';
+  const tier = 'supporter" data-extra="1';
+  const html = renderAdminPage({
+    testMode: false,
+    mintCounts: { genesis: 0, core: 0, supporter: 0 },
+    limits: { genesis: 20, core: 50, supporter: 100 },
+    waitlist: { count: 1, emails: [waitlistEntry], overrides: {}, truncated: false },
+    orders: [{
+      type: 'sol', orderId: 'order-render-1', tier, status: 'pending', priceUSD: 149, priceSOL: 1,
+      wallet, email, name: 'Test <b>Buyer</b>', createdAt: Date.now(),
+      avatarActivationUrl: 'javascript:alert(4)', avatarProvisionWarning: warning
+    }]
+  });
+
+  for (const stored of [wallet, email, waitlistEntry, warning, tier]) {
+    assert.ok(!html.includes(stored), `stored text appears unescaped: ${stored}`);
+  }
+  assert.doesNotMatch(html, /<(img|svg|script|iframe)\b/i);
+  assert.doesNotMatch(html, /href\s*=\s*["']?\s*javascript:/i);
+  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), 'the wallet is still shown');
+});
