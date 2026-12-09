@@ -9,6 +9,10 @@ class FakeRedis {
   }
   async incr(k) { const n = Number(this.m.get(k) || 0) + 1; this.m.set(k, String(n)); return n; }
   async decr(k) { const n = Number(this.m.get(k) || 0) - 1; this.m.set(k, String(n)); return n; }
+  async expire() { return 1; }
+  async sIsMember() { return false; }
+  async connect() {}
+  on() {}
   async del(k) { return this.m.delete(k) ? 1 : 0; }
   // EVAL of the settlement compare-and-set script only.
   async sendCommand(args) {
@@ -34,7 +38,7 @@ function fakeRes() {
 
 const TREASURY = 'Treasury1111111111111111111111111111111111';
 const BUYER = 'Buyer111111111111111111111111111111111111';
-const OTHER = 'Other111111111111111111111111111111111111';
+const OTHER = 'Another' + '1'.repeat(34);
 
 function fakeConnection(txs, calls = []) {
   return {
