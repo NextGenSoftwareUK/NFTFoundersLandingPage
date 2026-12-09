@@ -1,19 +1,24 @@
 // Test doubles. Nothing here touches the network.
+// Expiries are recorded (not enforced) by Redis rules: EX sets one, KEEPTTL keeps it,
+// any other SET (also inside a script) clears it.
 class FakeRedis {
-  constructor() { this.m = new Map(); }
+  constructor() { this.m = new Map(); this.ttls = new Map(); }
   async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
   async set(k, v, opts = {}) {
     if (opts.NX && this.m.has(k)) return null;
     this.m.set(k, String(v));
+    if (opts.EX) this.ttls.set(k, opts.EX);
+    else if (!opts.KEEPTTL) this.ttls.delete(k);
     return 'OK';
   }
   async incr(k) { const n = Number(this.m.get(k) || 0) + 1; this.m.set(k, String(n)); return n; }
   async decr(k) { const n = Number(this.m.get(k) || 0) - 1; this.m.set(k, String(n)); return n; }
-  async expire() { return 1; }
+  async expire(k, seconds) { if (!this.m.has(k)) return 0; this.ttls.set(k, seconds); return 1; }
+  async ttl(k) { return this.m.has(k) ? (this.ttls.has(k) ? this.ttls.get(k) : -1) : -2; }
   async sIsMember() { return false; }
   async connect() {}
   on() {}
-  async del(k) { return this.m.delete(k) ? 1 : 0; }
+  async del(k) { this.ttls.delete(k); return this.m.delete(k) ? 1 : 0; }
   // EVAL of the settlement compare-and-set script only.
   async sendCommand(args) {
     const [cmd, script, numKeys, key, expected, next] = args.map(String);
@@ -22,6 +27,7 @@ class FakeRedis {
     }
     if (this.m.get(key) !== expected) return 0;
     this.m.set(key, next);
+    this.ttls.delete(key);
     return 1;
   }
 }
