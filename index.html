@@ -3381,7 +3381,6 @@ async function handleFiatPayment() {
           name,
           email,
           wallet,
-          testMode: TEST_MODE,
         })
       });
 
@@ -3434,8 +3433,7 @@ async function handleFiatPayment() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       paymentIntentId: paymentIntent.id,
-      orderId: fiatOrderId,
-      testMode: TEST_MODE
+      orderId: fiatOrderId
     })
   });
 
@@ -3514,13 +3512,13 @@ async function showSuccess(method, txHash, extra) {
     txEl.style.display = 'block';
     const explorerUrl = `${extra.explorerBase}/tx/${txHash}`;
     const shortHash = txHash.slice(0,22)+'...'+txHash.slice(-8);
-    txEl.innerHTML = `🔗 Transaction confirmed:<br><a href="${explorerUrl}" target="_blank" style="color:var(--cyan)">${shortHash}</a>`;
+    txEl.innerHTML = `🔗 Transaction confirmed:<br><a href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(shortHash)}</a>`;
     email = extra?.email || null;
 
   } else if (method === 'sol' && txHash) {
     txEl.style.display = 'block';
     const shortHash = txHash.slice(0,22)+'...'+txHash.slice(-8);
-    txEl.innerHTML = `◎ Solana tx confirmed:<br><a href="${extra.explorerUrl}" target="_blank" style="color:var(--cyan)">${shortHash}</a>`;
+    txEl.innerHTML = `◎ Solana tx confirmed:<br><a href="${escapeHtml(extra.explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(shortHash)}</a>`;
     email = extra?.email || null;
     chain = 'Solana';
 
@@ -3616,7 +3614,11 @@ function setOasisStatus(msg, color) {
   const el = document.getElementById('oasisStatus');
   el.style.display = 'block';
   el.style.color = color || 'var(--text-dim)';
-  el.innerHTML = msg;
+  el.textContent = msg;
+}
+
+function escapeHtml(v) {
+  return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
 
 // ── OASIS WALLET CONNECT ──
@@ -3854,7 +3856,7 @@ async function handleOasisMint() {
         SystemProgram.transfer({
           fromPubkey: walletProvider.publicKey,
           toPubkey: new PublicKey(TREASURY_WALLETS.SolanaOASIS),
-          lamports: Math.floor(Number(order.priceSOL) * solanaWeb3.LAMPORTS_PER_SOL) // 👈 define per tier
+          lamports: order.lamports // amount fixed by the order
         })
       );
 
@@ -4032,8 +4034,7 @@ async function handleOasisMint() {
           orderId: order.orderId,
           wallet,
           email,
-          tier: currentTier,
-          testMode: TEST_MODE
+          tier: currentTier
         })
       });
 
@@ -4094,7 +4095,7 @@ async function handleOasisMint() {
     // await showSuccess('oasis', txHash, {
     //   email,
     //   chain: chain.label,
-    //   txLine: `🌀 Minted via OASIS · ${chain.label}${txLine}<br>📧 Confirmation: ${email}`
+    //   txLine: `🌀 Minted via OASIS · ${escapeHtml(chain.label)}${txLine}<br>📧 Confirmation: ${escapeHtml(email)}`
     // });
 
   } catch(e) {
@@ -4175,7 +4176,7 @@ async function mint(orderId, paymentSignature, wallet, email) {
       : `https://etherscan.io/tx/${txHash}`;
 
     const txLine = txHash
-      ? `<br>Tx: <a href="${explorerUrl}" target="_blank" style="color:var(--cyan)">${txHash.slice(0,24)}...${txHash.slice(-8)}</a>`
+      ? `<br>Tx: <a href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(txHash.slice(0,24))}...${escapeHtml(txHash.slice(-8))}</a>`
       : '';
 
     closeModal();
