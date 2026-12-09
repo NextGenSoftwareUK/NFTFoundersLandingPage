@@ -189,6 +189,14 @@ test('an expired override does not create a gift order', async () => {
   assert.equal(orderKeys(world).length, 0);
 });
 
+test('a claimed gift order is paid and stored without expiry, like any paid order', async () => {
+  const { world, gift } = await giftSetup({ genesisPrice: 0 });
+  assert.equal((await claim(gift, world, giftBody)).code, 200);
+  const [key] = orderKeys(world);
+  assert.equal(JSON.parse(await world.redis.get(key)).status, 'paid');
+  assert.equal(await world.redis.ttl(key), -1);
+});
+
 test('a gift can be claimed once', async () => {
   const { world, gift } = await giftSetup({ genesisPrice: 0 });
   await claim(gift, world, giftBody);
