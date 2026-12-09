@@ -71,6 +71,32 @@ test('a mint_unknown order does not mint again from the public route', async () 
   assert.equal(await world.redis.get('mint_count:supporter'), '1');
 });
 
+// The page checks the payment again on every click until the mint finishes. A refusal there makes the SOL
+// page drop its stored payment, and the next click would create and pay a second order.
+test('the payment check still answers paid for an order whose mint outcome is unknown', async () => {
+  const sol = await setup(H.solOrder(), makeWorld({ throwMints: 1 }));
+  const verifySol = sol.world.handler('api/verify-sol-payment.js')
+    .createHandler({ getRedis: async () => sol.world.redis, verify: async () => ({ ok: true }), env: {} });
+  const solCheck = { signature: 's1', orderId: 'o1' };
+  assert.equal((await call(verifySol, solCheck)).code, 200);
+  assert.equal((await call(sol.oasis, { orderId: 'o1' })).code, 202);
+  assert.equal((await readOrder(sol.world)).status, 'mint_unknown');
+  const solAgain = await call(verifySol, solCheck);
+  assert.equal(solAgain.code, 200, JSON.stringify(solAgain.body));
+  assert.equal(solAgain.body.success, true);
+
+  const card = await setup(H.cardOrder(), makeWorld({ throwMints: 1 }));
+  const stripe = { paymentIntents: { retrieve: async () => H.intent() } };
+  const verifyCard = card.world.handler('api/verify-card-payment.js')
+    .createHandler({ getRedis: async () => card.world.redis, createStripe: () => stripe, env: { STRIPE_SECRET_KEY_LIVE: 'sk_fake' } });
+  const cardCheck = { paymentIntentId: 'pi_1', orderId: 'c1' };
+  assert.equal((await call(verifyCard, cardCheck)).code, 200);
+  assert.equal((await call(card.oasis, { orderId: 'c1' })).code, 202);
+  const cardAgain = await call(verifyCard, cardCheck);
+  assert.equal(cardAgain.code, 200, JSON.stringify(cardAgain.body));
+  assert.equal(cardAgain.body.success, true);
+});
+
 test('a clear refusal (4xx) releases the place and the order can be retried', async () => {
   const { world, oasis } = await setup(paidOrder(), makeWorld({ failMints: 1, failStatus: 400 }));
   const first = await call(oasis, { orderId: 'o1' });
