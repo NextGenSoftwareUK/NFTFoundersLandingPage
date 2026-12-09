@@ -36,12 +36,12 @@ function load(rel, stubs, cache = new Map()) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function makeWorld({ failMints = 0 } = {}) {
+function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = false } = {}) {
   const redis = new H.FakeRedis();
-  const world = { redis, mints: [], mails: [], failMints };
+  const world = { redis, mints: [], mails: [], failMints, failStatus, throwMints, failLogin };
   class OASISClient {
     constructor() {
-      this.auth = { login: async () => ({ isError: false, session: { jwtToken: 't', avatarId: 'platform' } }) };
+      this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' } }) };
       this.avatar = {
         getByEmail: async () => ({ statusCode: 404 }),
         register: async () => ({ isError: true, message: 'registration disabled in tests' }),
@@ -51,7 +51,8 @@ function makeWorld({ failMints = 0 } = {}) {
         mintNftAsync: async (payload) => {
           world.mints.push(JSON.parse(JSON.stringify(payload)));
           await sleep(10);
-          if (world.failMints > 0) { world.failMints--; return { isError: true, message: 'mint failed' }; }
+          if (world.throwMints > 0) { world.throwMints--; throw new Error('network timeout'); }
+          if (world.failMints > 0) { world.failMints--; return { isError: true, message: 'mint failed', statusCode: world.failStatus }; }
           return { isError: false, result: { web3NFTs: [{ mintTransactionHash: `tx${world.mints.length}` }] }, raw: {} };
         }
       };

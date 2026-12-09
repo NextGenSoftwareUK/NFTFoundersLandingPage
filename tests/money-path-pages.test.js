@@ -1,0 +1,214 @@
+// Page-level checks for index.html and admin.html: the code is taken from the pages themselves and run in a
+// minimal page with in-memory stand-ins, so nothing leaves the process.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = process.env.APP_ROOT || path.resolve(__dirname, '..');
+const PAGE = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+const ADMIN = fs.readFileSync(path.join(ROOT, 'admin.html'), 'utf8').replace(/\r\n/g, '\n');
+const R = require(path.join(ROOT, 'admin-render.js'));
+
+function pageFunction(name) {
+  const m = new RegExp(`^(async )?function ${name}\\(`, 'm').exec(PAGE);
+  assert.ok(m, `the page defines ${name}`);
+  return PAGE.slice(m.index, PAGE.indexOf('\n}\n', m.index) + 2);
+}
+
+const makeElement = (over = {}) => Object.assign({
+  textContent: '', innerHTML: '', value: '', checked: false, disabled: false, style: {}, dataset: {},
+  scrollIntoView() {}, addEventListener() {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+}, over);
+
+// ---------------------------------------------------------------------------
+// Every payment is taken through an order
+// ---------------------------------------------------------------------------
+
+test('the page has no payment path that takes a payment without creating an order', () => {
+  for (const gone of ['panelCrypto', 'tabCrypto', 'handleEVMPayment', 'handleSOLPayment', 'handleQRConfirm', 'evmReceiver', 'btcAddr']) {
+    assert.ok(!PAGE.includes(gone), `${gone} is still on the page`);
+  }
+  const methods = [...PAGE.matchAll(/^\s*(?:await\s+)?showSuccess\('([a-z]+)'/gm)].map((m) => m[1]);
+  assert.ok(methods.length > 0);
+  assert.ok(methods.every((m) => m === 'card' || m === 'oasis'), `showSuccess is called with ${methods}`);
+});
+
+// ---------------------------------------------------------------------------
+// The buyer is told when a mint is being confirmed
+// ---------------------------------------------------------------------------
+
+function openMintPage(response) {
+  const elements = {};
+  const el = (id) => elements[id] || (elements[id] = makeElement());
+  const w = { statuses: [], successes: [] };
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    document: { getElementById: el },
+    fetch: async () => response,
+    TIERS: { supporter: { title: 'S' } },
+    OASIS_CHAINS: { SolanaOASIS: { label: 'Solana' } },
+    currentTier: 'supporter',
+    currentOasisChain: 'SolanaOASIS',
+    TEST_MODE: false,
+    setOasisStatus: (text) => w.statuses.push(text),
+    closeModal() {},
+    escapeHtml: (v) => String(v),
+    showSuccess: async (...a) => { w.successes.push(a); }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(pageFunction('mint'), ctx, { filename: 'index.html' });
+  return { w, ctx, el };
+}
+
+const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+test('a mint whose outcome is unknown tells the buyer it is being confirmed, and is not a success', async () => {
+  const { w, ctx, el } = openMintPage(reply(202, { success: false, pending: true, status: 'mint_unknown', error: 'Your payment is confirmed and your mint is being confirmed. Please do not pay again.' }));
+  const result = await ctx.mint('o1', 'sig', 'wallet', 'a@example.com');
+  assert.equal(result, 'pending');
+  assert.match(el('oasisError').textContent, /being confirmed/);
+  assert.ok(w.statuses.some((s) => /being confirmed/.test(s)));
+  assert.equal(w.successes.length, 0);
+});
+
+test('a finished mint is a success and a refused mint is a failure', async () => {
+  const done = openMintPage(reply(200, { success: true, result: { result: { web3NFTs: [{ mintTransactionHash: 'abcdefghijklmnopqrstuvwxyz0123456789' }] } } }));
+  assert.equal(await done.ctx.mint('o1', 'sig', 'wallet', 'a@example.com'), true);
+  assert.equal(done.w.successes.length, 1);
+  const refused = openMintPage(reply(403, { error: 'Payment required' }));
+  assert.equal(await refused.ctx.mint('o1', 'sig', 'wallet', 'a@example.com'), false);
+});
+
+// ---------------------------------------------------------------------------
+// A buyer with a discount requests and enters the emailed code before paying
+// ---------------------------------------------------------------------------
+
+function openDiscountPage(respond) {
+  const elements = {};
+  const el = (id) => elements[id] || (elements[id] = makeElement());
+  el('oasisEmail').value = '';
+  el('cardEmail').value = 'Buyer@Example.com';
+  el('discountCodeInput').value = '12345678';
+  const w = { posts: [], gift: [] };
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    document: { getElementById: el },
+    fetch: async (url, init) => {
+      const body = JSON.parse(init.body);
+      w.posts.push({ url, body });
+      return respond(body);
+    },
+    currentTier: 'supporter',
+    giftOverridePrice: null,
+    updateGiftUI: (p) => w.gift.push(p)
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    'let discountState = null;\n' + ['normEmail', 'discountCodeFor', 'discountMismatch', 'discountEmail', 'setDiscountMsg', 'resetDiscountBox',
+      'clearDiscount', 'postDiscount', 'requestDiscountCode', 'applyDiscountCode'].map(pageFunction).join('\n') +
+    '\nthis.state = () => discountState; this.codeFor = (e) => discountCodeFor(e);',
+    ctx, { filename: 'index.html' });
+  return { w, ctx, el };
+}
+
+test('requesting a code posts the email and tier, and the message does not say whether a discount exists', async () => {
+  const { w, ctx, el } = openDiscountPage(() => reply(202, { codeSent: true }));
+  await ctx.requestDiscountCode();
+  assert.deepEqual(w.posts[0], { url: '/api/gift-order', body: { kind: 'discount', tier: 'supporter', email: 'Buyer@Example.com' } });
+  assert.match(el('discountMsg').textContent, /^If Buyer@Example.com has a discount/);
+});
+
+test('an accepted code is kept for its own email and tier and shows the price', async () => {
+  const { w, ctx, el } = openDiscountPage(() => reply(200, { success: true, priceUSD: 100 }));
+  await ctx.applyDiscountCode();
+  assert.deepEqual(w.posts[0].body, { kind: 'discount', tier: 'supporter', email: 'Buyer@Example.com', code: '12345678' });
+  assert.deepEqual(w.gift, [100]);
+  assert.match(el('discountMsg').textContent, /\$100/);
+  assert.equal(ctx.codeFor('buyer@example.com'), '12345678');
+  assert.equal(ctx.codeFor('other@example.com'), undefined);
+  ctx.currentTier = 'core';
+  assert.equal(ctx.codeFor('buyer@example.com'), undefined);
+});
+
+test('a refused code leaves the list price and keeps no code', async () => {
+  const { w, ctx, el } = openDiscountPage(() => reply(403, { error: 'Invalid or expired code' }));
+  await ctx.applyDiscountCode();
+  assert.equal(ctx.state(), null);
+  assert.deepEqual(w.gift, [null]);
+  assert.equal(el('discountMsg').textContent, 'Invalid or expired code');
+});
+
+test('the page offers the discount code steps', () => {
+  for (const id of ['discountBox', 'discountRequestBtn', 'discountCodeInput', 'discountApplyBtn']) {
+    assert.ok(PAGE.includes(`id="${id}"`), `${id} is on the page`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Admin: mint_unknown orders carry the two actions
+// ---------------------------------------------------------------------------
+
+const fmt = (t) => (t ? new Date(t).toISOString() : '—');
+
+test('admin: a mint_unknown order has mark-minted and retry-mint actions, other orders do not', () => {
+  const html = R.renderOrderRows([
+    { orderId: 'u1', status: 'mint_unknown', tier: 'supporter', type: 'card', mintUnknownReason: 'network timeout', mintUnknownAt: 1 },
+    { orderId: 'p1', status: 'paid', tier: 'supporter', type: 'card' }
+  ], fmt);
+  assert.match(html, /data-action="mark-minted" data-id="u1"/);
+  assert.match(html, /data-action="retry-mint" data-id="u1"/);
+  assert.doesNotMatch(html, /data-action="(mark-minted|retry-mint)" data-id="p1"/);
+  assert.match(html, /network timeout/);
+});
+
+test('admin: the mark-minted and retry-mint actions reach the server with the admin password', () => {
+  assert.match(ADMIN, /action === 'mark-minted'\) markMinted\(id\)/);
+  assert.match(ADMIN, /action === 'retry-mint'\) retryMint\(id\)/);
+  assert.match(ADMIN, /action: 'mark-minted'/);
+  assert.match(ADMIN, /fetch\('\/api\/oasis'[\s\S]*?action: 'retry-mint'/);
+});
+
+function renderAdmin(data) {
+  const elements = new Map();
+  const byId = (id) => { if (!elements.has(id)) elements.set(id, makeElement({ id })); return elements.get(id); };
+  const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout, clearTimeout,
+    document: { getElementById: byId, querySelector: () => makeElement(), querySelectorAll: () => [], createElement: () => makeElement(), addEventListener() {}, body: makeElement() },
+    sessionStorage: storage, localStorage: storage,
+    navigator: { clipboard: { writeText: async () => {} } },
+    location: { reload() {} },
+    fetch: () => new Promise(() => {}),
+    addEventListener() {}
+  };
+  ctx.window = ctx;
+  ctx.self = ctx;
+  vm.createContext(ctx);
+  for (const m of ADMIN.matchAll(/<script(?:\s+src="([^"]+)")?\s*>([\s\S]*?)<\/script>/g)) {
+    const code = m[1] ? fs.readFileSync(path.join(ROOT, m[1]), 'utf8') : m[2];
+    vm.runInContext(code, ctx, { filename: m[1] || 'admin.html' });
+  }
+  ctx.render(data);
+  return byId('main-content').innerHTML;
+}
+
+const adminData = (extra) => ({
+  mintCounts: { genesis: 0, core: 0, supporter: 0 },
+  limits: { genesis: 20, core: 50, supporter: 100 },
+  waitlist: { count: 0, emails: [], overrides: {}, truncated: false },
+  orders: [],
+  ...extra
+});
+
+test('admin: the reset buttons are shown in test mode only', () => {
+  assert.doesNotMatch(renderAdmin(adminData({ testMode: false })), /openReset\(/);
+  assert.match(renderAdmin(adminData({ testMode: true })), /openReset\('all'\)/);
+});
+
+test('admin: orders waiting for a mint decision are called out', () => {
+  const html = renderAdmin(adminData({ testMode: false, orders: [{ orderId: 'u1', status: 'mint_unknown', tier: 'core', type: 'card' }] }));
+  assert.match(html, /1 waiting for a mint decision/);
+});

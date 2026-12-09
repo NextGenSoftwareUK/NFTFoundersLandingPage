@@ -178,6 +178,9 @@ tbody td{padding:11px 14px;vertical-align:middle;}
 .badge-supporter{background:rgba(0,204,68,.1);color:var(--supporter);border:1px solid rgba(0,204,68,.25);}
 .badge-paid{background:rgba(0,204,68,.12);color:#00cc44;border:1px solid rgba(0,204,68,.3);}
 .badge-pending{background:rgba(240,165,0,.12);color:#f0a500;border:1px solid rgba(240,165,0,.3);}
+.badge-minted{background:rgba(0,229,255,.1);color:#00e5ff;border:1px solid rgba(0,229,255,.3);}
+.badge-minting{background:rgba(240,165,0,.12);color:#f0a500;border:1px solid rgba(240,165,0,.3);}
+.badge-mint_unknown{background:rgba(255,50,50,.14);color:#ff6b6b;border:1px solid rgba(255,50,50,.4);}
 .badge-sol{background:rgba(153,69,255,.15);color:#c084fc;border:1px solid rgba(153,69,255,.3);}
 .badge-card{background:rgba(0,140,255,.12);color:#60aaff;border:1px solid rgba(0,140,255,.3);}
 
@@ -449,12 +452,19 @@ async function loadData() {
   }
 }
 
-function render({ mintCounts, limits, waitlist, orders }) {
+function render({ testMode, mintCounts, limits, waitlist, orders }) {
   currentOverrides = waitlist.overrides || {};
   currentWaitlistEmails = (waitlist.emails || []).map(e => e.toLowerCase());
   const total     = mintCounts.genesis + mintCounts.core + mintCounts.supporter;
   const totalCap  = limits.genesis + limits.core + limits.supporter;
   const paidOrds  = orders.filter(o => o.status === 'paid' || o.status === 'minted');
+  const undecided = orders.filter(o => o.status === 'mint_unknown' || o.status === 'minting');
+  // Resetting counts and deleting every order are for test data only; the server refuses them in live mode.
+  const resetButtons = testMode ? `
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
+      <button class="btn-reset" onclick="openReset('counts')">⚠ RESET COUNTS</button>
+      <button class="btn-reset" style="background:rgba(200,0,30,.22);border-color:rgba(200,0,30,.7);color:#ff2244;" onclick="openReset('all')">☢ NUKE EVERYTHING</button>
+    </div>` : '';
 
   const html = `
   <!-- Mint Stats -->
@@ -500,15 +510,12 @@ function render({ mintCounts, limits, waitlist, orders }) {
         </div>
       `).join('')}
     </div>
-    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
-      <button class="btn-reset" onclick="openReset('counts')">⚠ RESET COUNTS</button>
-      <button class="btn-reset" style="background:rgba(200,0,30,.22);border-color:rgba(200,0,30,.7);color:#ff2244;" onclick="openReset('all')">☢ NUKE EVERYTHING</button>
-    </div>
+    ${resetButtons}
   </div>
 
   <!-- Orders -->
   <div class="section">
-    <div class="section-title">ORDERS &nbsp;<span style="color:var(--cyan);font-family:'Share Tech Mono',monospace">${orders.length} total · ${paidOrds.length} paid</span></div>
+    <div class="section-title">ORDERS &nbsp;<span style="color:var(--cyan);font-family:'Share Tech Mono',monospace">${orders.length} shown · ${paidOrds.length} paid</span>${undecided.length ? ` &nbsp;<span style="color:#ff6b6b;font-family:'Share Tech Mono',monospace">⚠ ${undecided.length} waiting for a mint decision</span>` : ''}</div>
     <div class="table-wrap">
       <table>
         <thead>
@@ -581,6 +588,8 @@ document.getElementById('main-content').addEventListener('click', (ev) => {
   const { action, id, email, emails } = t.dataset;
   if (action === 'toggle-detail') toggleDetail(id);
   else if (action === 'delete-order') deleteOrder(id);
+  else if (action === 'mark-minted') markMinted(id);
+  else if (action === 'retry-mint') retryMint(id);
   else if (action === 'copy-emails') copyEmails(JSON.parse(emails));
   else if (action === 'override') openOverrideModal(email);
   else if (action === 'remove-email') removeWaitlistEmail(email);
@@ -798,6 +807,32 @@ async function deleteOrder(orderId) {
     if (!res.ok) throw new Error(data.error || 'Delete failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
+}
+
+// The NFT for this order exists on chain: close the order as minted.
+async function markMinted(orderId) {
+  const tx = prompt(`Mark order ${orderId} as minted?\n\nCheck first that the NFT exists on chain. Optionally paste its mint transaction signature (leave empty if unknown):`);
+  if (tx === null) return;
+  try {
+    const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: sessionPw, action: 'mark-minted', orderId, mintTx: tx.trim() || null }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Mark minted failed');
+    await loadData();
+  } catch(e) { alert('Error: ' + e.message); }
+}
+
+// The NFT does not exist on chain: send the mint again. The server takes the same lock as a buyer's mint.
+async function retryMint(orderId) {
+  if (!confirm(`Retry the mint for order ${orderId}?\n\nA second mint request is sent. Check first that the first one did not create the NFT, or the buyer gets two. It can take several minutes.`)) return;
+  try {
+    const res = await fetch('/api/oasis', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: sessionPw, action: 'retry-mint', orderId }) });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 202) alert('The result is still unknown. Check the wallet on chain, then mark it minted or retry again.');
+    else if (!res.ok) throw new Error(data.error || 'Retry failed');
+    await loadData();
+  } catch(e) { alert('Error: ' + e.message); await loadData(); }
 }
 
 async function removeAllOverrides() {

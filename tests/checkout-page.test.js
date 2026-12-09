@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = process.env.APP_ROOT || path.resolve(__dirname, '..');
 const PAGE = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').replace(/\r\n/g, '\n');
 
 const TREASURY = 'Treasury' + '1'.repeat(36);
@@ -133,12 +133,14 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
     currentTier: 'supporter',
     currentOasisChain: 'SolanaOASIS',
     giftOverridePrice: null,
+    discountState: w.discountState || null,
+    clearDiscount() { ctx.discountState = null; },
     setOasisStatus() {},
-    mint: async (...args) => { w.minted.push(args); return true; }
+    mint: async (...args) => { w.minted.push(args); return w.mintResult === undefined ? true : w.mintResult; }
   };
   vm.createContext(ctx);
-  vm.runInContext(checkoutCode(), ctx, { filename: 'index.html' });
-  return { click: () => ctx.handleOasisMint(), error: () => elements.oasisError.textContent };
+  vm.runInContext(pageFunction('normEmail') + pageFunction('discountCodeFor') + pageFunction('discountMismatch') + checkoutCode(), ctx, { filename: 'index.html' });
+  return { ctx, click: () => ctx.handleOasisMint(), error: () => elements.oasisError.textContent };
 }
 
 const mintedWith = (w) => w.minted.map((a) => a.slice(0, 2));
@@ -291,4 +293,44 @@ test('the mint success line shows the email and chain name as text', async () =>
   assert.ok(line.includes('o&#39;neil&lt;img src=x&gt;@example.com'), line);
   assert.ok(line.includes('Solana &lt;b&gt;SPL&lt;/b&gt;'), line);
   assert.ok(line.includes('<a href="https://explorer.solana.com/tx/MintTx'), 'the explorer link is kept');
+});
+
+// ---- a discount rides with the order as the emailed code ----
+
+test('the emailed discount code is sent with the SOL order, and only for its own email', async () => {
+  const w = makeWorld();
+  w.discountState = { email: 'buyer@example.com', tier: 'supporter', code: '12345678', priceUSD: 100 };
+  await openPage(w).click();
+  assert.equal(w.orders[0].code, '12345678');
+});
+
+test('a discount code accepted for another email does not create an order at the list price', async () => {
+  const w = makeWorld();
+  w.discountState = { email: 'someone-else@example.com', tier: 'supporter', code: '12345678', priceUSD: 100 };
+  const page = openPage(w);
+  await page.click();
+  assert.equal(w.orders.length, 0);
+  assert.match(page.error(), /another email/);
+});
+
+test('an order without a discount code sends none', async () => {
+  const w = makeWorld();
+  await openPage(w).click();
+  assert.equal(w.orders[0].code, undefined);
+});
+
+// ---- a mint that is being confirmed keeps the payment ----
+
+test('a mint that is being confirmed keeps the stored payment, so the next click never creates a second order', async () => {
+  const w = makeWorld();
+  w.mintResult = 'pending';
+  await openPage(w).click();
+  assert.equal(w.orders.length, 1);
+  assert.ok(w.storage.size > 0, 'the payment is still stored');
+
+  w.mintResult = true;
+  await openPage(w).click();
+  assert.equal(w.orders.length, 1, 'a second order was created');
+  assert.equal(w.sent.length, 1, 'a second payment was sent');
+  assert.equal(w.storage.size, 0);
 });

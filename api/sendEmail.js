@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const { buildConfirmationEmail } = require("../lib/confirmationEmail");
+const { getRedis } = require("../lib/redisClient");
 
 // Constant-time comparison of a supplied secret with the configured one; false when either is missing.
 function secretMatches(supplied, expected) {
@@ -11,17 +12,8 @@ function secretMatches(supplied, expected) {
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
 
-let redisClient = null;
-let redisReady = null;
-async function ensureRedis() {
-  if (!redisClient) {
-    const { createClient } = require("redis");
-    redisClient = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
-    redisClient.on("error", (err) => console.error("Redis error:", err));
-  }
-  if (!redisReady) redisReady = redisClient.connect();
-  return redisReady;
-}
+// The client comes from lib/redisClient.js, which replaces a dropped connection.
+const ensureRedis = () => getRedis();
 
 const OASIS_API_URL = TEST_MODE
   ? process.env.OASIS_API_URL_TEST
@@ -66,7 +58,7 @@ async function resendWithRetry(payload, maxAttempts = 3) {
 }
 
 async function queueFailedEmail(payload) {
-  await ensureRedis();
+  const redisClient = await ensureRedis();
   const entry = { payload, queuedAt: Date.now(), attempts: 0 };
   await redisClient.lPush(`${P}email-queue`, JSON.stringify(entry));
   console.warn('[sendEmail] email queued for later retry:', payload.to, payload.subject);
@@ -77,7 +69,7 @@ async function handleProcessEmailQueue(req, res) {
   if (secret && req.body?.secret !== secret)
     return res.status(401).json({ error: 'Unauthorized' });
 
-  await ensureRedis();
+  const redisClient = await ensureRedis();
   const results = { sent: 0, failed: 0, remaining: 0 };
 
   // Process up to 20 queued emails per call
@@ -125,7 +117,7 @@ async function handleResendConfirmation(req, res) {
   if (!secretMatches(secret, process.env.EMAIL_QUEUE_SECRET)) return res.status(401).json({ error: 'Unauthorized' });
   if (!orderId) return res.status(400).json({ error: 'Missing orderId' });
 
-  await ensureRedis();
+  const redisClient = await ensureRedis();
   const raw = await redisClient.get(`${P}order:${orderId}`);
   if (!raw) return res.status(404).json({ error: 'Order not found' });
 
@@ -165,7 +157,7 @@ async function handleActivate(req, res) {
     return res.status(400).json({ error: "Password must be at least 8 characters" });
   }
 
-  await ensureRedis();
+  const redisClient = await ensureRedis();
 
   const raw = await redisClient.get(`${P}avatar-activation:${key}`);
   console.log('[activate] redis record found:', !!raw);
@@ -281,7 +273,7 @@ async function handleResendActivation(req, res) {
   const { email } = req.body || {};
   if (!email) return res.status(400).json({ error: "Missing email" });
 
-  await ensureRedis();
+  const redisClient = await ensureRedis();
 
   // Look up the avatar by email using Wizard JWT
   const wizardAuthRes = await fetch(`${OASIS_API_URL}/api/avatar/authenticate`, {

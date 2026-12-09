@@ -10,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const Module = require('node:module');
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = process.env.APP_ROOT || path.resolve(__dirname, '..');
 
 const TREASURY = 'Treasury' + '1'.repeat(36);
 const BUYER = 'Buyer' + '1'.repeat(39);

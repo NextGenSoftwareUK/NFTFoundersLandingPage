@@ -1,7 +1,8 @@
 const crypto = require("crypto");
-const { createClient } = require("redis");
+const { getRedis } = require("../lib/redisClient");
+const { adminRefusal } = require("../lib/adminAuth");
 const { OASISClient } = require("@oasisomniverse/web4-api");
-const { mintPaidOrder } = require("../lib/mint");
+const { mintPaidOrder, isClearRefusal } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
 const { buildConfirmationEmail } = require("../lib/confirmationEmail");
@@ -26,14 +27,7 @@ async function resendWithRetry(payload, maxAttempts = 3) {
   throw new Error(lastErr);
 }
 
-// ── Redis (transactional data: orders, mint counts, locks, waitlists) ──
-const redis = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
-redis.on("error", (err) => console.error("Redis error:", err.message));
-let redisReady = null;
-async function ensureRedis() {
-  if (!redisReady) redisReady = redis.connect();
-  return redisReady;
-}
+// Redis (orders, mint counts, locks, waitlists) comes from lib/redisClient.js, which replaces a dropped connection.
 
 // ── OASIS Web4 SDK (module-level singleton, reused across warm invocations) ──
 let _oasisClient = null;
@@ -141,7 +135,7 @@ async function verifyAvatarEmail(oasis, token) {
   return res;
 }
 
-async function storeActivationRecord({ email, username, activationKey, avatarId, verificationToken, tempPassword, testMode }) {
+async function storeActivationRecord({ redis, email, username, activationKey, avatarId, verificationToken, tempPassword, testMode }) {
   const record = { email, username, activationKey, avatarId, verificationToken, tempPassword, testMode, createdAt: Date.now() };
   await redis.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
   return record;
@@ -169,12 +163,21 @@ function ownerNotice({ order, tier, isEarlyBird, testMode }) {
 }
 
 // The client sends only { orderId }. Tier, metadata, quantity, chain and recipient come from the paid order.
+// The admin retry sends { action: 'retry-mint', password, orderId } for an order whose mint outcome is unknown.
 async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   try {
-    await ensureRedis();
-    const orderId = req.body && req.body.orderId;
+    const body = req.body || {};
+    let retryUnknown = false;
+    if (body.action !== undefined) {
+      if (body.action !== 'retry-mint') return res.status(400).json({ error: 'Unknown action' });
+      const refusal = adminRefusal(body.password);
+      if (refusal) return res.status(refusal.status).json(refusal.body);
+      retryUnknown = true;
+    }
+    const redis = await getRedis();
+    const orderId = body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
     const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
     const oasis = getOasisClient();
@@ -182,7 +185,7 @@ async function handler(req, res) {
     const state = { avatarProvision: { createdNewAvatar: false, avatarId: null, activationUrl: null, activationKey: null, warning: null }, isEarlyBird: false, buyer: {} };
 
     const out = await mintPaidOrder({
-      redis, prefix: P, orderId,
+      redis, prefix: P, orderId, retryUnknown,
       deps: {
         prepare: async (order, payload) => {
           await ensurePlatformAuth(oasis);
@@ -247,7 +250,11 @@ async function handler(req, res) {
           const mintRes = await oasis.nft.mintNftAsync(payload);
           const nft = mintRes.result?.web3NFTs?.[0];
           const ok = nft?.mintTransactionHash && !nft.mintTransactionHash.toLowerCase().includes('error');
-          if (mintRes.isError && !ok) throw new Error(mintRes.message || 'OASIS returned an error');
+          if (mintRes.isError && !ok) {
+            const failure = new Error(mintRes.message || 'OASIS returned an error');
+            failure.refused = isClearRefusal(mintRes.statusCode);
+            throw failure;
+          }
           return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null, raw: mintRes.raw };
         },
 
@@ -271,7 +278,7 @@ async function handler(req, res) {
               const activationKey = crypto.randomUUID();
               const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
               await storeActivationRecord({
-                email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
+                redis, email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
                 avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
               });
               ap.activationKey = activationKey;
