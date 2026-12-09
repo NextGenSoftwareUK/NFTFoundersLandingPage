@@ -1,0 +1,148 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const H = require('./helpers');
+const { verifyCardPayment, verifySolOrderPayment } = require('../lib/payments');
+const { verifySolPayment } = require('../lib/verifySolTx');
+const { solanaCluster, stripeSecretKey } = require('../lib/serverConfig');
+const solHandler = require('../api/verify-sol-payment');
+const cardHandler = require('../api/verify-card-payment');
+const createCard = require('../api/createPayment');
+
+const stripeWith = (pi) => ({ paymentIntents: { retrieve: async () => pi } });
+
+// ---- network and account come from server configuration ----
+
+test('solana cluster follows server configuration', () => {
+  assert.equal(solanaCluster({}), 'mainnet-beta');
+  assert.equal(solanaCluster({ TEST_MODE: 'true' }), 'devnet');
+  assert.equal(solanaCluster({ SOLANA_CLUSTER: 'devnet' }), 'devnet');
+  assert.throws(() => solanaCluster({ SOLANA_CLUSTER: 'testnet' }));
+});
+
+test('stripe key follows server configuration', () => {
+  const env = { STRIPE_SECRET_KEY_LIVE: 'sk_live_fake', STRIPE_SECRET_KEY_TEST: 'sk_test_fake' };
+  assert.equal(stripeSecretKey(env), 'sk_live_fake');
+  assert.equal(stripeSecretKey({ ...env, TEST_MODE: 'true' }), 'sk_test_fake');
+});
+
+test('sol verification uses the configured cluster and ignores a testMode field in the request', async () => {
+  const seen = [];
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder());
+  const handler = solHandler.createHandler({
+    env: {}, getRedis: async () => redis,
+    verify: async (args) => { seen.push(args.cluster); return { ok: false, error: 'x' }; }
+  });
+  const res = H.fakeRes();
+  await handler({ method: 'POST', body: { signature: 's1', orderId: 'o1', testMode: true } }, res);
+  assert.deepEqual(seen, ['mainnet-beta']);
+});
+
+test('card verification and creation use the configured stripe key and ignore testMode in the request', async () => {
+  const keys = [];
+  const env = { STRIPE_SECRET_KEY_LIVE: 'sk_live_fake', STRIPE_SECRET_KEY_TEST: 'sk_test_fake' };
+  const redis = new H.FakeRedis();
+  const createStripe = (k) => { keys.push(k); return { paymentIntents: { retrieve: async () => intent0(), create: async () => ({ id: 'pi_9', client_secret: 'cs' }) } }; };
+  const intent0 = () => H.intent({ status: 'requires_payment_method' });
+  const v = cardHandler.createHandler({ env, getRedis: async () => redis, createStripe });
+  await v({ method: 'POST', body: { paymentIntentId: 'pi_1', orderId: 'c1', testMode: true } }, H.fakeRes());
+  const c = createCard.createHandler({ env, getRedis: async () => redis, createStripe, uuid: () => 'u1' });
+  await c({ method: 'POST', body: { tier: 'supporter', testMode: true } }, H.fakeRes());
+  assert.deepEqual(keys, ['sk_live_fake', 'sk_live_fake']);
+});
+
+// ---- a payment pays one order ----
+
+test('card: a PaymentIntent pays one order only', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.cardOrder());
+  await H.putOrder(redis, H.cardOrder({ orderId: 'c2' }));
+  const a = await verifyCardPayment({ redis, stripe: stripeWith(H.intent()), prefix: '', paymentIntentId: 'pi_1', orderId: 'c1' });
+  assert.equal(a.status, 200);
+  const b = await verifyCardPayment({ redis, stripe: stripeWith(H.intent({ metadata: { orderId: 'c2' } })), prefix: '', paymentIntentId: 'pi_1', orderId: 'c2' });
+  assert.equal(b.status, 409);
+  assert.equal(JSON.parse(await redis.get('order:c2')).status, 'pending');
+});
+
+test('card: the intent must carry the order id, amount and currency', async () => {
+  for (const pi of [
+    H.intent({ metadata: { orderId: 'other' } }),
+    H.intent({ amount: 100 }),
+    H.intent({ currency: 'eur' }),
+    H.intent({ id: 'pi_other' }),
+    H.intent({ status: 'requires_payment_method' })
+  ]) {
+    const redis = new H.FakeRedis();
+    await H.putOrder(redis, H.cardOrder());
+    const r = await verifyCardPayment({ redis, stripe: stripeWith(pi), prefix: '', paymentIntentId: pi.id, orderId: 'c1' });
+    assert.ok(r.status >= 400, JSON.stringify(pi));
+    assert.equal(JSON.parse(await redis.get('order:c1')).status, 'pending');
+  }
+});
+
+test('card: a SOL order cannot be settled with a card payment', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder({ orderId: 'c1' }));
+  const r = await verifyCardPayment({ redis, stripe: stripeWith(H.intent()), prefix: '', paymentIntentId: 'pi_1', orderId: 'c1' });
+  assert.equal(r.status, 409);
+});
+
+test('sol: a signature pays one order only', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder());
+  await H.putOrder(redis, H.solOrder({ orderId: 'o2' }));
+  const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 1_000_000_000 }) });
+  const a = await verifySolOrderPayment({ redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' });
+  assert.equal(a.status, 200);
+  const b = await verifySolOrderPayment({ redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o2' });
+  assert.equal(b.status, 409);
+  assert.equal(JSON.parse(await redis.get('order:o2')).status, 'pending');
+});
+
+test('sol: the same order and signature is idempotent', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.solOrder());
+  const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 1_000_000_000 }) });
+  const args = { redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' };
+  assert.equal((await verifySolOrderPayment(args)).status, 200);
+  assert.equal((await verifySolOrderPayment(args)).body.alreadyPaid, true);
+});
+
+test('sol: wrong sender, short amount and wrong recipient are refused', async () => {
+  for (const tx of [
+    H.transferTx({ source: H.OTHER, lamports: 1_000_000_000 }),
+    H.transferTx({ lamports: 999_999_999 }),
+    H.transferTx({ destination: H.OTHER, lamports: 1_000_000_000 })
+  ]) {
+    const redis = new H.FakeRedis();
+    await H.putOrder(redis, H.solOrder());
+    const r = await verifySolOrderPayment({ redis, connection: H.fakeConnection({ s1: tx }), prefix: '', cluster: 'mainnet-beta', signature: 's1', orderId: 'o1' });
+    assert.equal(r.status, 400);
+    assert.equal(JSON.parse(await redis.get('order:o1')).status, 'pending');
+  }
+});
+
+test('sol: a card order is not settled by a zero-lamport transfer', async () => {
+  const redis = new H.FakeRedis();
+  await H.putOrder(redis, H.cardOrder({ orderId: 'c1', treasury: H.TREASURY }));
+  const connection = H.fakeConnection({ s0: H.transferTx({ lamports: 0 }) });
+  const r = await verifySolOrderPayment({ redis, connection, prefix: '', cluster: 'mainnet-beta', signature: 's0', orderId: 'c1' });
+  assert.equal(r.status, 409);
+  assert.equal(JSON.parse(await redis.get('order:c1')).status, 'pending');
+});
+
+test('sol: a zero amount never verifies', async () => {
+  const connection = H.fakeConnection({ s0: H.transferTx({ lamports: 0 }) });
+  for (const expected of [0, null, undefined, 1.5]) {
+    const r = await verifySolPayment({ connection, signature: 's0', expectedRecipient: H.TREASURY, expectedLamports: expected, expectedSender: H.BUYER, cluster: 'mainnet-beta' });
+    assert.equal(r.ok, false);
+  }
+});
+
+test('sol: transfers are read at finalized commitment and must follow the order', async () => {
+  const calls = [];
+  const connection = H.fakeConnection({ s1: H.transferTx({ lamports: 5, blockTime: 1000 }) }, calls);
+  const r = await verifySolPayment({ connection, signature: 's1', expectedRecipient: H.TREASURY, expectedLamports: 5, expectedSender: H.BUYER, cluster: 'mainnet-beta', notBefore: Date.now() });
+  assert.equal(r.ok, false);
+  assert.equal(calls[0].opts.commitment, 'finalized');
+});
