@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { pendingKey } = require("./_lib/founderActivation.cjs");
 const { createClient } = require("redis");
 const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder } = require("../lib/mint");
@@ -141,10 +142,12 @@ async function verifyAvatarEmail(oasis, token) {
   return res;
 }
 
-async function storeActivationRecord({ email, username, activationKey, avatarId, verificationToken, tempPassword, testMode }) {
-  const record = { email, username, activationKey, avatarId, verificationToken, tempPassword, testMode, createdAt: Date.now() };
-  await redis.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
-  return record;
+async function storeActivationRecord({ email, username, activationKey, avatarId }) {
+  const record = JSON.stringify({ email, username, avatarId, issuanceId: activationKey });
+  await redis.multi()
+    .set(P + 'avatar-activation:' + activationKey, record, { EX: ACTIVATION_TTL_SECONDS })
+    .set(pendingKey(P, email), record)
+    .exec();
 }
 
 function buildActivationUrl({ email, activationKey }) {
@@ -194,7 +197,6 @@ async function handler(req, res) {
           state.recipientEmail = recipientEmail;
           let buyerAvatar = null;
           let createdNewAvatar = false;
-          let tempPassword = null;
           let verificationToken = null;
 
           if (recipientEmail) {
@@ -209,7 +211,6 @@ async function handler(req, res) {
                   try {
                     const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
                     buyerAvatar = reg.avatar;
-                    tempPassword = reg.password;
                     verificationToken = reg.verificationToken;
                     if (verificationToken) {
                       try { await verifyAvatarEmail(oasis, verificationToken); } catch (verifyErr) {
@@ -230,7 +231,7 @@ async function handler(req, res) {
           }
 
           const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
-          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken };
+          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
           payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
           payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
           payload.Price = order.priceSOL || 0;
@@ -262,7 +263,7 @@ async function handler(req, res) {
         },
 
         afterMint: async (order) => {
-          const { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken } = state.buyer;
+          const { buyerAvatar, buyerAvatarId, createdNewAvatar } = state.buyer;
           const ap = state.avatarProvision;
           if (buyerAvatarId) {
             ap.avatarId = buyerAvatarId;
@@ -272,7 +273,7 @@ async function handler(req, res) {
               const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
               await storeActivationRecord({
                 email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
-                avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
+                avatarId: buyerAvatarId
               });
               ap.activationKey = activationKey;
               ap.activationUrl = activationUrl;

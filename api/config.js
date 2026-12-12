@@ -1,16 +1,8 @@
-import { createClient } from 'redis';
+import { getRedis } from '../lib/redisClient.js';
 import crypto from 'crypto';
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
-
-const redis = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
-redis.on('error', (e) => console.error('[redis]', e.message));
-let redisReady = null;
-async function ensureRedis() {
-  if (!redisReady) redisReady = redis.connect();
-  return redisReady;
-}
 
 const MINT_LIMITS = { genesis: 20, core: 50, supporter: 100 };
 
@@ -25,7 +17,8 @@ function safeEqual(a, b) {
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  try { await ensureRedis(); } catch (e) {
+  let redis;
+  try { redis = await getRedis(); } catch {
     return res.status(503).json({ error: 'Redis connection failed' });
   }
 
