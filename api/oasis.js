@@ -2,6 +2,10 @@ const crypto = require("crypto");
 const { pendingKey } = require("./_lib/founderActivation.cjs");
 const { createClient } = require("redis");
 const { OASISClient } = require("@oasisomniverse/web4-api");
+const { mintPaidOrder } = require("../lib/mint");
+const { TIERS } = require("../lib/tiers");
+const { escapeHtml } = require("../lib/escapeHtml");
+const { buildConfirmationEmail } = require("../lib/confirmationEmail");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -153,270 +157,169 @@ function buildActivationUrl({ email, activationKey }) {
   return url.toString();
 }
 
-export default async function handler(req, res) {
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+function ownerNotice({ order, tier, isEarlyBird, testMode }) {
+  const label = escapeHtml((TIERS[tier] || {}).label || tier || 'Unknown');
+  return `
+    <div style="background:#01040f;color:#e0e0e0;font-family:sans-serif;padding:32px;max-width:520px;margin:0 auto;border-radius:16px;border:1px solid #00e5ff22">
+      <h2 style="color:#00e5ff;margin:0 0 16px">New Founder Minted!</h2>
+      <p style="margin:0 0 8px">Tier: <strong style="color:#00e5ff">${label}</strong></p>
+      <p style="margin:0 0 8px">Email: <strong>${escapeHtml(order.email || 'not provided')}</strong></p>
+      <p style="margin:0 0 8px">Early Bird: <strong>${isEarlyBird ? 'Yes' : 'No'}</strong></p>
+      <p style="margin:0 0 8px">Wallet: <code style="color:#f0a500">${escapeHtml(order.wallet || 'unknown')}</code></p>
+      <p style="margin:0 0 8px">Mint Tx: <code style="color:#888;font-size:12px">${escapeHtml(order.mintTx || 'pending')}</code></p>
+      <p style="margin:0 0 8px">Test Mode: ${testMode ? 'YES' : 'no'}</p>
+    </div>`;
+}
 
-  let order = null;
+// The client sends only { orderId }. Tier, metadata, quantity, chain and recipient come from the paid order.
+async function handler(req, res) {
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   try {
     await ensureRedis();
-    const { payload } = req.body;
-    console.log('[oasis] VERSION: 2026-07-26-web4sdk | testMode:', process.env.TEST_MODE);
-    console.log('[oasis] mint request — orderId:', payload?.MetaData?.orderId, 'wallet:', payload?.SendToAddressAfterMinting);
+    const orderId = req.body && req.body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
-
     const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
-
-    // =========================
-    // 1. OASIS SDK AUTH
-    // =========================
     const oasis = getOasisClient();
-    await ensurePlatformAuth(oasis);
 
-    // =========================
-    // 2. FETCH ORDER
-    // =========================
-    console.log('[oasis] step 2: fetching order', payload.MetaData?.orderId);
-    const orderRaw = await redis.get(`${P}order:${payload.MetaData.orderId}`);
-    if (!orderRaw) return res.status(404).json({ error: "Order not found" });
-    try { order = JSON.parse(orderRaw); } catch { throw new Error("Invalid order data"); }
-    console.log('[oasis] step 2: order status:', order.status, 'used:', order.used, 'email:', order.email);
+    const state = { avatarProvision: { createdNewAvatar: false, avatarId: null, activationUrl: null, activationKey: null, warning: null }, isEarlyBird: false, buyer: {} };
 
-    // =========================
-    // 3. VERIFY PAYMENT
-    // =========================
-    if (!order || order.status !== "paid" || order.used) {
-      return res.status(403).json({ error: "Payment required" });
-    }
+    const out = await mintPaidOrder({
+      redis, prefix: P, orderId,
+      deps: {
+        prepare: async (order, payload) => {
+          await ensurePlatformAuth(oasis);
+          payload.CollectionPublicKey = testMode
+            ? (process.env.COLLECTION_PUBLIC_KEY_TEST || "DAvRirJX9N2bBCKMpxmVTkMHXs7Uc7TwPZwJqZMn5S8P")
+            : (process.env.COLLECTION_PUBLIC_KEY_LIVE || "EmWwo8qWdGemfGPeAa3MKKEJAn5C2WSevUHwJynU9gps");
 
-    // =========================
-    // 4. PREPARE PAYLOAD
-    // =========================
-    payload.OnChainProvider = typeof payload.OnChainProvider === 'object' ? payload.OnChainProvider.name : String(payload.OnChainProvider);
-    payload.NFTStandardType  = typeof payload.NFTStandardType  === 'object' ? payload.NFTStandardType.name  : String(payload.NFTStandardType);
-    payload.OffChainProvider    = 'MongoDBOASIS';
-    payload.NFTOffChainMetaType = 'ExternalJSONURL';
-    payload.CollectionPublicKey = testMode
-      ? (process.env.COLLECTION_PUBLIC_KEY_TEST || "DAvRirJX9N2bBCKMpxmVTkMHXs7Uc7TwPZwJqZMn5S8P")
-      : (process.env.COLLECTION_PUBLIC_KEY_LIVE || "EmWwo8qWdGemfGPeAa3MKKEJAn5C2WSevUHwJynU9gps");
+          const recipientEmail = String(order.email || '').trim();
+          state.recipientEmail = recipientEmail;
+          let buyerAvatar = null;
+          let createdNewAvatar = false;
+          let verificationToken = null;
 
-    console.log('[oasis] testMode:', testMode, '| CollectionPublicKey:', payload.CollectionPublicKey);
-
-    // =========================
-    // 5. RESOLVE BUYER AVATAR
-    // =========================
-    const recipientEmail = String(order.email || payload.MetaData?.email || "").trim();
-    const avatarProvision = { createdNewAvatar: false, avatarId: null, activationUrl: null, activationKey: null, warning: null, linked: false };
-
-    let buyerAvatarId = null;
-    let buyerAvatar   = null;
-    let buyerVerificationToken = null;
-    let createdNewAvatar       = false;
-
-    console.log('[oasis] step 5: resolving buyer avatar for', recipientEmail || '(no email)');
-
-    if (recipientEmail) {
-      try {
-        const existing = await lookupAvatarByEmail(oasis, recipientEmail);
-        console.log('[oasis] existing avatar:', existing ? (existing.avatarId || existing.id) : 'not found');
-        buyerAvatar = existing;
-
-        if (!buyerAvatar) {
-          createdNewAvatar = true;
-          const baseUsername = usernameFromEmail(recipientEmail);
-
-          for (let attempt = 0; attempt < 3; attempt++) {
-            const password = randomPassword(20);
-            const username = attempt === 0 ? baseUsername : `${baseUsername}-${attempt + 1}`;
+          if (recipientEmail) {
             try {
-              const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
-              buyerAvatar            = reg.avatar;
-              buyerVerificationToken = reg.verificationToken;
-
-              if (buyerVerificationToken) {
-                try {
-                  await verifyAvatarEmail(oasis, buyerVerificationToken);
-                  console.log('[oasis] new avatar email verified');
-                } catch (verifyErr) {
-                  console.log('[oasis] email verify failed (non-fatal):', verifyErr.message);
+              buyerAvatar = await lookupAvatarByEmail(oasis, recipientEmail);
+              if (!buyerAvatar) {
+                createdNewAvatar = true;
+                const baseUsername = usernameFromEmail(recipientEmail);
+                for (let attempt = 0; attempt < 3; attempt++) {
+                  const password = randomPassword(20);
+                  const username = attempt === 0 ? baseUsername : `${baseUsername}-${attempt + 1}`;
+                  try {
+                    const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
+                    buyerAvatar = reg.avatar;
+                    verificationToken = reg.verificationToken;
+                    if (verificationToken) {
+                      try { await verifyAvatarEmail(oasis, verificationToken); } catch (verifyErr) {
+                        console.log('[oasis] email verify failed (non-fatal):', verifyErr.message);
+                      }
+                    }
+                    break;
+                  } catch (regErr) {
+                    if (regErr.alreadyExists) break;
+                    if (!/duplicate|exists|already/i.test(String(regErr?.message || regErr))) throw regErr;
+                  }
                 }
               }
-              break;
-            } catch (regErr) {
-              if (regErr.alreadyExists) {
-                console.log('[oasis] email already exists — minting without avatar link');
-                break;
-              }
-              if (!/duplicate|exists|already/i.test(String(regErr?.message || regErr))) throw regErr;
+            } catch (avatarErr) {
+              console.log('[oasis] avatar resolution failed (non-fatal):', avatarErr?.message || avatarErr);
+              state.avatarProvision.warning = `Avatar resolution failed: ${avatarErr?.message || avatarErr}`;
             }
           }
+
+          const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
+          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
+          payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
+          payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
+          payload.Price = order.priceSOL || 0;
+          payload.WaitForNFTToMintInSeconds = 300;
+          payload.FreezeMetadata = true;
+
+          state.isEarlyBird = recipientEmail
+            ? !!(await redis.sIsMember(`${P}waitlist:emails`, recipientEmail.toLowerCase().trim()))
+            : false;
+          payload.MetaData = { ...payload.MetaData, earlyBird: String(state.isEarlyBird) };
+        },
+
+        mint: async (payload) => {
+          const mintRes = await oasis.nft.mintNftAsync(payload);
+          const nft = mintRes.result?.web3NFTs?.[0];
+          const ok = nft?.mintTransactionHash && !nft.mintTransactionHash.toLowerCase().includes('error');
+          if (mintRes.isError && !ok) throw new Error(mintRes.message || 'OASIS returned an error');
+          return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null, raw: mintRes.raw };
+        },
+
+        orderFields: () => {
+          const { buyerAvatarId, createdNewAvatar } = state.buyer;
+          return {
+            avatarId: buyerAvatarId || null,
+            avatarCreated: buyerAvatarId ? createdNewAvatar : false,
+            avatarProvisionWarning: buyerAvatarId ? (state.avatarProvision.warning || null)
+              : (state.avatarProvision.warning || 'No buyer avatar resolved — NFT minted under platform account')
+          };
+        },
+
+        afterMint: async (order) => {
+          const { buyerAvatar, buyerAvatarId, createdNewAvatar } = state.buyer;
+          const ap = state.avatarProvision;
+          if (buyerAvatarId) {
+            ap.avatarId = buyerAvatarId;
+            ap.createdNewAvatar = createdNewAvatar;
+            if (createdNewAvatar && buyerAvatar) {
+              const activationKey = crypto.randomUUID();
+              const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
+              await storeActivationRecord({
+                email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
+                avatarId: buyerAvatarId
+              });
+              ap.activationKey = activationKey;
+              ap.activationUrl = activationUrl;
+              order.avatarActivationKey = activationKey;
+              order.avatarActivationUrl = activationUrl;
+              await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order));
+            }
+          }
+
+          const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
+          if (notifyTo.length) {
+            try {
+              await resendWithRetry({
+                from: process.env.EMAIL_FROM,
+                to: notifyTo,
+                subject: `🌌 New Founder Mint — ${(TIERS[order.tier] || {}).label || order.tier} (${order.email || 'no email'})`,
+                html: ownerNotice({ order, tier: order.tier, isEarlyBird: state.isEarlyBird, testMode })
+              });
+            } catch (e) { console.warn('[oasis] owner notification error (non-fatal):', e.message); }
+          }
+
+          // Confirmation goes only to the email stored on the order, from the fixed template.
+          if (order.email) {
+            try {
+              const mail = buildConfirmationEmail({ order, earlyBird: state.isEarlyBird, testMode });
+              await resendWithRetry({ from: process.env.EMAIL_FROM, to: order.email, subject: mail.subject, html: mail.html });
+            } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', e.message); }
+          }
+
+          return {
+            earlyBird: state.isEarlyBird,
+            avatarCreated: ap.createdNewAvatar,
+            avatarId: ap.avatarId,
+            activationUrl: ap.activationUrl,
+            activationKey: ap.activationKey,
+            avatarProvisionWarning: ap.warning
+          };
         }
-
-        buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
-        console.log('[oasis] buyerAvatarId:', buyerAvatarId, '| createdNewAvatar:', createdNewAvatar);
-      } catch (avatarErr) {
-        console.log('[oasis] avatar resolution failed (non-fatal):', avatarErr?.message || avatarErr);
-        avatarProvision.warning = `Avatar resolution failed: ${avatarErr?.message || avatarErr}`;
       }
-    }
-
-    payload.MintedByAvatarId          = buyerAvatarId || platformAvatarId;
-    payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
-    payload.Price = order.priceSOL || 0;
-    payload.WaitForNFTToMintInSeconds = 300;
-    payload.FreezeMetadata = true;
-
-    // =========================
-    // 5b. EARLYBIRD CHECK
-    // =========================
-    const isEarlyBird = recipientEmail
-      ? !!(await redis.sIsMember(`${P}waitlist:emails`, recipientEmail.toLowerCase().trim()))
-      : false;
-    console.log('[oasis] earlyBird:', isEarlyBird, 'for email:', recipientEmail);
-    payload.MetaData = { ...(payload.MetaData || {}), earlyBird: String(isEarlyBird) };
-
-    // =========================
-    // 6. MARK ORDER MINTING
-    // =========================
-    console.log('[oasis] step 6: marking order as minting');
-    order.status = "minting";
-    await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order));
-
-    // =========================
-    // 7. MINT NFT VIA WEB4 SDK
-    // =========================
-    console.log('[oasis] step 7: oasis.nft.mintNftAsync');
-    const mintRes = await oasis.nft.mintNftAsync(payload);
-
-    // SDK unwraps double-nested OASIS envelope: mintRes.result is already the inner payload.
-    // isError can be true even on success (e.g. Solana send retries) — check mintTransactionHash.
-    const mintedNFT    = mintRes.result?.web3NFTs?.[0];
-    const mintSucceeded = mintedNFT?.mintTransactionHash && !mintedNFT.mintTransactionHash.toLowerCase().includes('error');
-
-    console.log('[oasis] step 7: isError:', mintRes.isError, '| mintTransactionHash:', mintedNFT?.mintTransactionHash);
-
-    if (mintRes.isError && !mintSucceeded) {
-      throw new Error(mintRes.message || 'OASIS returned an error');
-    }
-
-    // =========================
-    // 8. RECORD AVATAR PROVISION
-    // =========================
-    if (buyerAvatarId) {
-      avatarProvision.createdNewAvatar = createdNewAvatar;
-      avatarProvision.avatarId         = buyerAvatarId;
-      avatarProvision.linked           = true;
-      console.log('[oasis] step 8: NFT minted to avatar', buyerAvatarId, '| createdNewAvatar:', createdNewAvatar);
-
-      if (createdNewAvatar && buyerAvatar) {
-        const activationKey = crypto.randomUUID();
-        const activationUrl = buildActivationUrl({ email: recipientEmail, activationKey });
-
-        await storeActivationRecord({
-          email: recipientEmail,
-          username: buyerAvatar.username || null,
-          activationKey,
-          avatarId: buyerAvatarId,
-        });
-
-        avatarProvision.activationKey = activationKey;
-        avatarProvision.activationUrl = activationUrl;
-        console.log('[oasis] step 8: activation record stored');
-      }
-    } else {
-      avatarProvision.warning = avatarProvision.warning || 'No buyer avatar resolved — NFT minted under platform account';
-      console.log('[oasis] step 8: no buyer avatar, NFT under platform account');
-    }
-
-    // =========================
-    // 9. SAVE SUCCESS
-    // =========================
-    order.used      = true;
-    order.status    = "minted";
-    order.mintedAt  = Date.now();
-    order.mintTx    = mintedNFT?.mintTransactionHash     || null;
-    order.sendTx    = mintedNFT?.sendNFTTransactionHash  || null;
-    order.paymentSignature       = payload.MetaData.paymentSignature || null;
-    order.email                  = payload.MetaData.email || null;
-    order.avatarId               = avatarProvision.avatarId || null;
-    order.avatarCreated          = avatarProvision.createdNewAvatar;
-    order.avatarActivationKey    = avatarProvision.activationKey || null;
-    order.avatarActivationUrl    = avatarProvision.activationUrl || null;
-    order.avatarProvisionWarning = avatarProvision.warning || null;
-    console.log('[oasis] raw mint response (truncated):', JSON.stringify(mintRes.raw)?.slice(0, 500));
-
-    console.log('[oasis] step 9a: saving order to redis');
-    await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order));
-    console.log('[oasis] step 9b: order saved');
-
-    const tier = payload.MetaData?.tier;
-    if (tier) {
-      console.log('[oasis] step 9c: incrementing mint count for tier:', tier);
-      await redis.incr(`${P}mint_count:${tier}`);
-      console.log('[oasis] step 9d: mint count incremented');
-    }
-
-    // =========================
-    // 10. NOTIFY OWNER
-    // =========================
-    try {
-      const tierLabels = { genesis: '⚡ Genesis', core: '🔵 Core', supporter: '🟢 Supporter' };
-      const tierLabel = tierLabels[tier] || tier || 'Unknown';
-      const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
-      console.log('[oasis] sending owner notification to:', notifyTo, '| from:', process.env.EMAIL_FROM);
-      if (!notifyTo.length) {
-        console.warn('[oasis] OWNER_NOTIFICATION_EMAIL not set — skipping owner notification');
-      } else {
-        await resendWithRetry({
-          from: process.env.EMAIL_FROM,
-          to: notifyTo,
-          subject: `🌌 New Founder Mint — ${tierLabel} (${recipientEmail || 'no email'})`,
-          html: `
-            <div style="background:#01040f;color:#e0e0e0;font-family:sans-serif;padding:32px;max-width:520px;margin:0 auto;border-radius:16px;border:1px solid #00e5ff22">
-              <h2 style="color:#00e5ff;margin:0 0 16px">New Founder Minted!</h2>
-              <p style="margin:0 0 8px">Tier: <strong style="color:#00e5ff">${tierLabel}</strong></p>
-              <p style="margin:0 0 8px">Email: <strong>${recipientEmail || 'not provided'}</strong></p>
-              <p style="margin:0 0 8px">Early Bird: <strong>${isEarlyBird ? 'Yes ✅' : 'No'}</strong></p>
-              <p style="margin:0 0 8px">Wallet: <code style="color:#f0a500">${payload.SendToAddressAfterMinting || 'unknown'}</code></p>
-              <p style="margin:0 0 8px">Mint Tx: <code style="color:#888;font-size:12px">${order.mintTx || 'pending'}</code></p>
-              <p style="margin:0 0 8px">Test Mode: ${testMode ? 'YES' : 'no'}</p>
-            </div>
-          `
-        });
-        console.log('[oasis] owner notification sent ok');
-      }
-    } catch (notifyErr) {
-      console.warn('[oasis] owner notification error (non-fatal):', notifyErr.message);
-    }
-
-    return res.status(200).json({
-      success: true,
-      result: mintRes.raw,
-      earlyBird:              isEarlyBird,
-      avatarCreated:          avatarProvision.createdNewAvatar,
-      avatarId:               avatarProvision.avatarId,
-      activationUrl:          avatarProvision.activationUrl,
-      activationKey:          avatarProvision.activationKey,
-      avatarProvisionWarning: avatarProvision.warning,
-      //_debug: { testMode, collectionPublicKey: payload.CollectionPublicKey } // DO NOT expose to client
     });
 
+    return res.status(out.status).json(out.body);
   } catch (e) {
     console.error('OASIS handler error:', e);
-
-    if (order && order.status === "minting" && !order.used) {
-      order.status = "paid";
-      try { await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order)); } catch {}
-    }
-
-    return res.status(500).json({
-      error: e.message || 'Unknown error',
-      //_debug: { // DO NOT expose to client
-      //  testMode:          process.env.TEST_MODE,
-      //  collectionPublicKey: TEST_MODE ? process.env.COLLECTION_PUBLIC_KEY_TEST : process.env.COLLECTION_PUBLIC_KEY_LIVE,
-      //  username:          TEST_MODE ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE,
-      //  avatarId:          TEST_MODE ? process.env.OASIS_AVATAR_ID_TEST       : process.env.OASIS_AVATAR_ID_LIVE,
-      //}
-    });
+    return res.status(500).json({ error: e.message || 'Unknown error' });
   }
 }
+
+module.exports = handler;

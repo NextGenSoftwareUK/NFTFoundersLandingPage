@@ -355,6 +355,7 @@ tbody td{padding:11px 14px;vertical-align:middle;}
   </div>
 </div>
 
+<script src="admin-render.js"></script>
 <script>
 let sessionPw = sessionStorage.getItem('oasis_admin_pw') || '';
 let currentNamespace = 'test';
@@ -448,30 +449,6 @@ async function loadData() {
   }
 }
 
-function renderOverrideChips(email) {
-  const ov = currentOverrides[email];
-  if (!ov) return '';
-  const tiers = [
-    { key: 'genesisPrice',   label: 'GENESIS',  cls: 'genesis' },
-    { key: 'corePrice',      label: 'CORE',      cls: 'core' },
-    { key: 'supporterPrice', label: 'SUPPORTER', cls: 'supporter' },
-  ];
-  const now = Date.now();
-  const expired = ov.expiresAt && ov.expiresAt < now;
-  const expiryTag = ov.expiresAt
-    ? (expired ? ` <span style="color:#ff4d6d;font-size:10px;font-family:'Share Tech Mono',monospace;font-weight:700">[EXPIRED]</span>`
-                : ` <span style="color:#a8bfd8;font-size:10px;font-family:'Share Tech Mono',monospace">exp ${new Date(ov.expiresAt).toLocaleDateString()}</span>`)
-    : '';
-  return tiers.map(({ key, label, cls }) => {
-    const v = ov[key];
-    if (v === null || v === undefined) return '';
-    const chipStyle = expired ? 'opacity:.45;text-decoration:line-through;' : '';
-    return v === 0
-      ? `<span class="ov-chip ov-${cls}" style="${chipStyle}">🎁 ${label}: FREE</span>`
-      : `<span class="ov-chip ov-${cls}" style="${chipStyle}">⚡ ${label}: $${v}</span>`;
-  }).join('') + expiryTag;
-}
-
 function render({ mintCounts, limits, waitlist, orders }) {
   currentOverrides = waitlist.overrides || {};
   currentWaitlistEmails = (waitlist.emails || []).map(e => e.toLowerCase());
@@ -548,51 +525,7 @@ function render({ mintCounts, limits, waitlist, orders }) {
           </tr>
         </thead>
         <tbody>
-          ${orders.length === 0
-            ? '<tr class="empty-row"><td colspan="9">No orders found in Redis</td></tr>'
-            : orders.map(o => {
-              const id = o.orderId || Math.random().toString(36).slice(2);
-              const solscan = tx => tx ? `<a href="https://solscan.io/tx/${tx}" target="_blank">${tx}</a>` : '—';
-              const fields = [
-                ['ORDER ID',         o.orderId || '—'],
-                ['MINTED AT',        fmt(o.mintedAt)],
-                ['PAID AT',          fmt(o.paidAt)],
-                ['MINT TX',          solscan(o.mintTx)],
-                ['SEND TX',          solscan(o.sendTx)],
-                ['SOL PRICE AT ORDER', o.solPriceUSD ? `$${o.solPriceUSD.toLocaleString()}` : '—'],
-                ['AVATAR ID',        o.avatarId || '—'],
-                ['AVATAR CREATED',   o.avatarCreated != null ? String(o.avatarCreated) : '—'],
-                ['ACTIVATION URL',   o.avatarActivationUrl ? `<a href="${o.avatarActivationUrl}" target="_blank">${o.avatarActivationUrl}</a>` : '—'],
-                ['ACTIVATION KEY',   o.avatarActivationKey || '—'],
-                ['PAYMENT SIG',      o.paymentSignature || '—'],
-              ];
-              return `
-              <tr class="order-row" onclick="toggleDetail('${id}')">
-                <td><span class="chevron" id="chevron-${id}">▶</span></td>
-                <td class="mono" style="font-size:11px;color:var(--dim);white-space:nowrap">${fmt(o.createdAt)}</td>
-                <td><span class="badge badge-${o.tier}">${(o.tier || '?').toUpperCase()}</span></td>
-                <td><span class="badge badge-${o.type === 'sol' ? 'sol' : 'card'}">${(o.type || '?').toUpperCase()}</span></td>
-                <td><span class="badge badge-${o.status}">${(o.status || '?').toUpperCase()}</span></td>
-                <td class="mono">$${o.priceUSD != null ? Number(o.priceUSD).toLocaleString() : '—'}${o.priceSOL ? `<br><span style="color:var(--dim);font-size:10px">${o.priceSOL} SOL</span>` : ''}</td>
-                <td class="addr">${o.email || '—'}</td>
-                <td class="addr">${o.wallet || '—'}</td>
-                <td class="addr">${o.signature || o.paymentIntentId || '—'}</td>
-              </tr>
-              <tr class="detail-row" id="detail-${id}">
-                <td colspan="9">
-                  <div class="detail-panel">
-                    <div class="detail-grid">
-                      ${fields.map(([k,v]) => `<div class="detail-field"><div class="detail-key">${k}</div><div class="detail-val">${v}</div></div>`).join('')}
-                    </div>
-                    ${o.avatarProvisionWarning ? `<div class="detail-warn">⚠ ${o.avatarProvisionWarning}</div>` : ''}
-                    <div style="margin-top:14px;text-align:right;">
-                      <button onclick="deleteOrder('${o.orderId}')" style="padding:7px 18px;border-radius:7px;background:rgba(255,50,50,.1);border:1px solid rgba(255,50,50,.3);color:#ff6b6b;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✕ DELETE ORDER</button>
-                    </div>
-                  </div>
-                </td>
-              </tr>`;
-            }).join('')
-          }
+          ${AdminRender.renderOrderRows(orders, fmt)}
         </tbody>
       </table>
     </div>
@@ -607,7 +540,7 @@ function render({ mintCounts, limits, waitlist, orders }) {
           <span class="waitlist-count">${waitlist.count}</span>
           <span style="color:var(--dim);font-size:13px">registered emails</span>
         </div>
-        <button class="btn-copy" onclick="copyEmails(${JSON.stringify(waitlist.emails).replace(/"/g,'&quot;')})">COPY ALL</button>
+        <button class="btn-copy" data-action="copy-emails" data-emails="${AdminRender.escapeHtml(JSON.stringify(waitlist.emails))}">COPY ALL</button>
       </div>
 
       <!-- Import tools -->
@@ -633,17 +566,7 @@ function render({ mintCounts, limits, waitlist, orders }) {
 
       <!-- Email list -->
       <div class="email-list">
-        ${waitlist.emails.length === 0
-          ? '<div style="text-align:center;color:var(--dim);font-family:Share Tech Mono,monospace;font-size:12px;padding:20px">No emails in waitlist</div>'
-          : waitlist.emails.map(e => `
-              <div class="email-item">
-                <span class="email-dot"></span>
-                <span class="email-addr">${e}</span>
-                ${renderOverrideChips(e)}
-                <button class="btn-override-edit" onclick="openOverrideModal('${e.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">OVERRIDE</button>
-                <button class="btn-remove-email" onclick="removeWaitlistEmail('${e.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">✕ REMOVE</button>
-              </div>`).join('')
-        }
+        ${AdminRender.renderWaitlistItems(waitlist.emails, currentOverrides, Date.now())}
       </div>
     </div>
   </div>
@@ -651,6 +574,17 @@ function render({ mintCounts, limits, waitlist, orders }) {
 
   document.getElementById('main-content').innerHTML = html;
 }
+
+document.getElementById('main-content').addEventListener('click', (ev) => {
+  const t = ev.target.closest('[data-action]');
+  if (!t) return;
+  const { action, id, email, emails } = t.dataset;
+  if (action === 'toggle-detail') toggleDetail(id);
+  else if (action === 'delete-order') deleteOrder(id);
+  else if (action === 'copy-emails') copyEmails(JSON.parse(emails));
+  else if (action === 'override') openOverrideModal(email);
+  else if (action === 'remove-email') removeWaitlistEmail(email);
+});
 
 let resetAction = null;
 

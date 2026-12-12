@@ -982,7 +982,7 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
           <div class="infra-stat-label">In Development</div>
         </div>
         <div class="infra-stat">
-          <div class="infra-stat-num">4M+</div>
+          <div class="infra-stat-num">2.5M+</div>
           <div class="infra-stat-label">Lines Of Code</div>
         </div>
         <div class="infra-stat">
@@ -1850,10 +1850,10 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
       </div>
 
       <!-- Gift override banner — shown across all tabs when a $0 override is detected -->
-      <div id="giftBanner" style="display:none;background:linear-gradient(90deg,rgba(0,130,50,.18),rgba(0,200,80,.18),rgba(0,130,50,.18));border:1px solid rgba(0,200,80,.4);border-radius:10px;padding:13px 18px;margin-bottom:14px;text-align:center;">
-        <div style="font-family:'Orbitron',sans-serif;font-size:13px;font-weight:700;color:#00cc44;letter-spacing:.1em;margin-bottom:4px;">🎁 FREE GIFT DETECTED</div>
-        <div style="font-family:'Share Tech Mono',monospace;font-size:11px;color:#a8ffc0;margin-bottom:12px;">Your email has a gift override for this tier — no payment required.</div>
-        <button id="giftBannerBtn" onclick="claimGiftFromModal()" style="background:linear-gradient(135deg,#005520,#00aa36);border:none;border-radius:8px;padding:11px 28px;color:#fff;font-family:'Orbitron',sans-serif;font-size:12px;font-weight:700;letter-spacing:.12em;cursor:pointer;transition:opacity .2s;">🎁 CLAIM FREE GIFT</button>
+      <div id="giftBanner" style="display:block;background:linear-gradient(90deg,rgba(0,130,50,.18),rgba(0,200,80,.18),rgba(0,130,50,.18));border:1px solid rgba(0,200,80,.4);border-radius:10px;padding:13px 18px;margin-bottom:14px;text-align:center;">
+        <div style="font-family:'Orbitron',sans-serif;font-size:13px;font-weight:700;color:#00cc44;letter-spacing:.1em;margin-bottom:4px;">🎁 HAVE A GIFT?</div>
+        <div style="font-family:'Share Tech Mono',monospace;font-size:11px;color:#a8ffc0;margin-bottom:12px;">Enter your email and wallet above, then claim. We email a one-time code to confirm the address.</div>
+        <button id="giftBannerBtn" onclick="claimGiftFromModal()" style="background:linear-gradient(135deg,#005520,#00aa36);border:none;border-radius:8px;padding:11px 28px;color:#fff;font-family:'Orbitron',sans-serif;font-size:12px;font-weight:700;letter-spacing:.12em;cursor:pointer;transition:opacity .2s;">🎁 CLAIM GIFT</button>
         <div id="giftBannerError" style="display:none;margin-top:10px;color:#ff4444;font-family:'Share Tech Mono',monospace;font-size:12px;font-weight:700;"></div>
       </div>
 
@@ -2442,7 +2442,8 @@ function openModal(tier) {
     return;
   }
   currentTier = tier;
-  _fiatSession = null;
+  // A paid card order that has not minted yet is kept for its tier, so reopening does not pay again.
+  if (!(_fiatSession && _fiatSession.paymentIntentId && _fiatSession.tier === tier)) _fiatSession = null;
   const t = TIERS[tier];
   document.getElementById('modalBadge').textContent  = t.badge;
   document.getElementById('modalBadge').style.cssText = t.badgeStyle;
@@ -3309,30 +3310,6 @@ async function handleFiatPayment() {
     return;
   }
 
-  // ── GIFT FLOW: free or admin-overridden price ──
-  if (giftOverridePrice === 0) {
-    const btn = document.getElementById('fiatConfirm');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span>CLAIMING GIFT...';
-    try {
-      const giftRes = await fetch('/api/gift-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, tier: currentTier, wallet, name, testMode: TEST_MODE })
-      });
-      const giftData = await giftRes.json();
-      if (!giftData.success) { errEl.textContent = giftData.error || 'Gift order failed.'; return; }
-      currentOasisChain = 'SolanaOASIS';
-      await mint(giftData.orderId, 'GIFT', wallet, email);
-    } catch(e) {
-      console.error(e);
-      errEl.textContent = 'Unexpected error. Please try again.';
-    } finally {
-      resetFiatBtn();
-    }
-    return;
-  }
-
   if (!stripeReady) {
     errEl.textContent =
       '⚠ Stripe is not configured.';
@@ -3381,7 +3358,6 @@ async function handleFiatPayment() {
           name,
           email,
           wallet,
-          testMode: TEST_MODE,
         })
       });
 
@@ -3393,12 +3369,13 @@ async function handleFiatPayment() {
         return;
       }
 
-      _fiatSession = { clientSecret: data.clientSecret, orderId: data.orderId };
+      _fiatSession = { clientSecret: data.clientSecret, orderId: data.orderId, tier: currentTier, paymentIntentId: null };
     } else {
       console.log('[fiat] reusing existing PaymentIntent for this modal session');
     }
 
-    const { clientSecret, orderId: fiatOrderId } = _fiatSession;
+    const session = _fiatSession;
+    const { clientSecret, orderId: fiatOrderId } = session;
 
     // 2. Confirm payment (THIS is the ONLY Stripe call you need)
     // const { error, paymentIntent } = await stripe.confirmPayment({
@@ -3410,22 +3387,28 @@ async function handleFiatPayment() {
     //   redirect: 'if_required'
     // });
 
-    const { error, paymentIntent } = await stripe.confirmCardPayment(clientSecret, {
-      payment_method: {
-        card: cardElement,
-        billing_details: {
-          name,
-          email
+    // Once the card is charged, the session remembers it: a retry mints this order and never pays again.
+    if (!session.paymentIntentId) {
+      const { error, paymentIntent } = await stripe.confirmCardPayment(clientSecret, {
+        payment_method: {
+          card: cardElement,
+          billing_details: {
+            name,
+            email
+          }
         }
-      }
-    });
+      });
 
-    if (error) {
-      errEl.textContent = error.message;
-      return;
+      // Stripe answers a repeated confirmation of a paid intent with an error that carries the paid intent.
+      const paid = paymentIntent || (error && error.payment_intent && error.payment_intent.status === 'succeeded' ? error.payment_intent : null);
+      if (!paid) {
+        errEl.textContent = (error && error.message) || 'Payment failed.';
+        return;
+      }
+      session.paymentIntentId = paid.id;
+      console.log("paymentIntent=", paid);
     }
 
-    console.log("paymentIntent=", paymentIntent);
     console.log("calling mint function...");
     currentOasisChain = "SolanaOASIS";
 
@@ -3433,14 +3416,17 @@ async function handleFiatPayment() {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      paymentIntentId: paymentIntent.id,
-      orderId: fiatOrderId,
-      testMode: TEST_MODE
+      paymentIntentId: session.paymentIntentId,
+      orderId: fiatOrderId
     })
   });
 
-  _fiatSession = null; // clear so a re-open of the modal starts fresh
-  await mint(fiatOrderId, paymentIntent.id, wallet, email);
+  // The session is cleared only when the mint succeeds, so a retry mints this paid order.
+  if (await mint(fiatOrderId, session.paymentIntentId, wallet, email)) {
+    _fiatSession = null;
+  } else {
+    errEl.textContent = 'Your card payment went through, but minting did not finish. Click again to retry the mint; you will not be charged again.';
+  }
 
     // if (paymentIntent.status === "succeeded") {
 
@@ -3514,13 +3500,13 @@ async function showSuccess(method, txHash, extra) {
     txEl.style.display = 'block';
     const explorerUrl = `${extra.explorerBase}/tx/${txHash}`;
     const shortHash = txHash.slice(0,22)+'...'+txHash.slice(-8);
-    txEl.innerHTML = `🔗 Transaction confirmed:<br><a href="${explorerUrl}" target="_blank" style="color:var(--cyan)">${shortHash}</a>`;
+    txEl.innerHTML = `🔗 Transaction confirmed:<br><a href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(shortHash)}</a>`;
     email = extra?.email || null;
 
   } else if (method === 'sol' && txHash) {
     txEl.style.display = 'block';
     const shortHash = txHash.slice(0,22)+'...'+txHash.slice(-8);
-    txEl.innerHTML = `◎ Solana tx confirmed:<br><a href="${extra.explorerUrl}" target="_blank" style="color:var(--cyan)">${shortHash}</a>`;
+    txEl.innerHTML = `◎ Solana tx confirmed:<br><a href="${escapeHtml(extra.explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(shortHash)}</a>`;
     email = extra?.email || null;
     chain = 'Solana';
 
@@ -3549,21 +3535,6 @@ async function showSuccess(method, txHash, extra) {
   document.getElementById('successOverlay').classList.add('open');
   document.body.style.overflow = 'hidden';
 
-  // Send confirmation email if we have one
-  if (email) {
-    await sendConfirmationEmail({
-      email,
-      tierTitle: tier.title,
-      tierBadge: tier.badge,
-      chain,
-      txHash,
-      nftImage: NFT_IMAGE_URLS[currentTier],
-      testMode : TEST_MODE,
-      activationUrl: extra?.activationUrl || null,
-      activationLabel: extra?.activationLabel || null,
-      earlyBird: extra?.earlyBird || false
-    });
-  }
 }
 
 function closeSuccess() {
@@ -3616,7 +3587,11 @@ function setOasisStatus(msg, color) {
   const el = document.getElementById('oasisStatus');
   el.style.display = 'block';
   el.style.color = color || 'var(--text-dim)';
-  el.innerHTML = msg;
+  el.textContent = msg;
+}
+
+function escapeHtml(v) {
+  return String(v == null ? "" : v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
 
 // ── OASIS WALLET CONNECT ──
@@ -3733,6 +3708,83 @@ async function connectOasisPhantom() {
   updateOasisWalletUI();
 }
 
+// ── SOL CHECKOUT ──
+// The order and the payment signature are kept in sessionStorage until the mint succeeds.
+const SOL_PAYMENT_KEY = 'oasis_sol_payment';
+const SOL_UNPAID_ORDER_MS = 10 * 60 * 1000; // an unpaid order is reused well inside its 15-minute payment window
+const SOL_VERIFY_INTERVAL_MS = 3000;
+const SOL_VERIFY_ATTEMPTS = 30; // about 90 seconds
+
+function loadSolPayment() {
+  try {
+    const p = JSON.parse(sessionStorage.getItem(SOL_PAYMENT_KEY) || 'null');
+    if (!p || !p.orderId) return null;
+    if (!p.signature && Date.now() - p.createdAt > SOL_UNPAID_ORDER_MS) {
+      clearSolPayment();
+      return null;
+    }
+    return p;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveSolPayment(p) {
+  sessionStorage.setItem(SOL_PAYMENT_KEY, JSON.stringify(p));
+}
+
+function clearSolPayment() {
+  sessionStorage.removeItem(SOL_PAYMENT_KEY);
+}
+
+// The transfer plus one memo holding the order id. The server settles a payment only
+// for the order its memo names, and the payer's signature covers the memo.
+const MEMO_PROGRAM_ID = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+
+function solPaymentTransaction(payer, payment) {
+  const { PublicKey, SystemProgram, Transaction, TransactionInstruction } = solanaWeb3;
+  return new Transaction().add(
+    SystemProgram.transfer({
+      fromPubkey: payer,
+      toPubkey: new PublicKey(payment.treasury),
+      lamports: payment.lamports // amount fixed by the order
+    }),
+    new TransactionInstruction({
+      programId: new PublicKey(MEMO_PROGRAM_ID),
+      keys: [],
+      data: new TextEncoder().encode(payment.orderId)
+    })
+  );
+}
+
+// Asks the server to settle the order until it does, refuses, or the wait runs out.
+// The server answers 202 while the payment is not final on Solana yet.
+async function settleSolPayment(payment) {
+  for (let attempt = 1; attempt <= SOL_VERIFY_ATTEMPTS; attempt++) {
+    const res = await fetch('/api/verify-sol-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ signature: payment.signature, orderId: payment.orderId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status !== 202) {
+      return { success: res.ok && data.success === true, status: res.status, error: data.error || null };
+    }
+    setOasisStatus(`⏳ Waiting for Solana to finalize the payment (${attempt}/${SOL_VERIFY_ATTEMPTS})...`, 'var(--cyan)');
+    if (attempt < SOL_VERIFY_ATTEMPTS) await new Promise(r => setTimeout(r, SOL_VERIFY_INTERVAL_MS));
+  }
+  return { success: false, status: 202, error: null };
+}
+
+// True when the sent payment failed on chain, or expired without reaching the chain,
+// so no SOL moved and the order can be paid again.
+async function solPaymentCanNeverSettle(connection, payment) {
+  const status = (await connection.getSignatureStatus(payment.signature, { searchTransactionHistory: true }))?.value;
+  if (status) return !!status.err;
+  if (!Number.isSafeInteger(payment.lastValidBlockHeight)) return false;
+  return (await connection.getBlockHeight('finalized')) > payment.lastValidBlockHeight;
+}
+
 async function handleOasisMint() {
   const chkConfirm = document.getElementById("chkConfirm");
   const errEl  = document.getElementById('oasisError');
@@ -3765,33 +3817,6 @@ async function handleOasisMint() {
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>CONNECTING TO OASIS...';
 
-  // ── GIFT FLOW: free override bypasses SOL payment ──
-  if (giftOverridePrice === 0) {
-    try {
-      const giftRes = await fetch('/api/gift-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, tier: currentTier, wallet, testMode: TEST_MODE })
-      });
-      const giftData = await giftRes.json();
-      if (!giftData.success) {
-        errEl.textContent = giftData.error || 'Gift order failed.';
-        errEl.style.display = 'block';
-        return;
-      }
-      currentOasisChain = 'SolanaOASIS';
-      await mint(giftData.orderId, 'GIFT', wallet, email);
-    } catch(e) {
-      console.error(e);
-      errEl.textContent = 'Unexpected error. Please try again.';
-      errEl.style.display = 'block';
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '🎁 CLAIM FREE GIFT';
-    }
-    return;
-  }
-
   try {
 
     const tier  = TIERS[currentTier];
@@ -3799,8 +3824,10 @@ async function handleOasisMint() {
 
     setOasisStatus(`⛓ Preparing mint...`, 'var(--cyan)');
 
-    // 🔥 NEW: SOL PAYMENT GATE (ONLY FOR SOLANA CHAIN)
-    if (currentOasisChain === 'SolanaOASIS') 
+    // SOL payment. The order and, once sent, the payment signature are kept in this tab
+    // until the mint succeeds, so a retry or a reload resumes them instead of paying again.
+    let solPaid = false;
+    if (currentOasisChain === 'SolanaOASIS')
     {
       btn.innerHTML = '<span class="spinner"></span>APPROVING PAYMENT...';
 
@@ -3815,236 +3842,104 @@ async function handleOasisMint() {
         throw new Error("Invalid Solana wallet");
       }
 
-      console.log("currentOasisChain =", currentOasisChain);
-      console.log("wallet =", wallet);
-      console.log("tier =", tier);
-
-      order = await fetch('/api/create-sol-order', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          wallet,
-          tier: currentTier,
-          email
-        })
-      }).then(r => r.json());
-
-
-      console.log("ORDER RESPONSE:", order);
-      console.log("priceSOL:", order.priceSOL);
-
-      if (order?.error) {
-        throw new Error(order.error);
+      // The order names the paying wallet, so it must be the connected one.
+      if (wallet !== walletProvider.publicKey.toBase58()) {
+        throw new Error("The wallet address must be the connected Phantom wallet that pays. Reconnect, or correct the address, and try again.");
       }
 
-      const { Connection, PublicKey, SystemProgram, Transaction } = solanaWeb3;
-      //const connection = new Connection("https://api.mainnet-beta.solana.com");
-      //const connection = new Connection("https://rpc.ankr.com/solana");
-      //const connection = new Connection("https://solana-mainnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe");
-      //const connection = new Connection("https://solana-devnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe");
-      //const connection = new Connection("https://solana-mainnet.g.alchemy.com/v2/demo");
-
+      const { Connection } = solanaWeb3;
       const connection = TEST_MODE
         ? new Connection('https://solana-devnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe')
         : new Connection('https://solana-mainnet.g.alchemy.com/v2/2gYC0H1CyjRsQnrlyNERe');
 
-      console.log("connection = ", connection);
-
-      const tx = new Transaction().add(
-        SystemProgram.transfer({
-          fromPubkey: walletProvider.publicKey,
-          toPubkey: new PublicKey(TREASURY_WALLETS.SolanaOASIS),
-          lamports: Math.floor(Number(order.priceSOL) * solanaWeb3.LAMPORTS_PER_SOL) // 👈 define per tier
-        })
-      );
-
-      tx.feePayer = walletProvider.publicKey;
-      // tx.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
-
-      // const signed = await walletProvider.signTransaction(tx);
-      // const sig = await connection.sendRawTransaction(signed.serialize());
-
-      // await connection.confirmTransaction(sig);
-
-
-
-
-      // const latestBlockhash = await connection.getLatestBlockhash();
-      // tx.recentBlockhash = latestBlockhash.blockhash;
-
-      // const signed = await walletProvider.signTransaction(tx);
-
-      // const sig = await connection.sendRawTransaction(
-      //   signed.serialize()
-      // );
-
-      // await connection.confirmTransaction({
-      //   signature: sig,
-      //   blockhash: latestBlockhash.blockhash,
-      //   lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-      // });
-
-      const latestBlockhash = await connection.getLatestBlockhash(
-        "confirmed"
-        //"finalized"
-      );
-
-      tx.recentBlockhash = latestBlockhash.blockhash;
-     // tx.feePayer = walletProvider.publicKey;
-
-      const signed = await walletProvider.signTransaction(tx);
-
-      sig = await connection.sendRawTransaction(
-        signed.serialize(),
-        {
-          skipPreflight: false,
-          preflightCommitment: "confirmed",
+      let payment = loadSolPayment();
+      if (payment && (payment.wallet !== wallet || payment.tier !== currentTier)) {
+        if (payment.signature) {
+          throw new Error(`Your payment for the ${payment.tier} tier from wallet ${payment.wallet.slice(0, 6)}... is still being confirmed. Select that tier and wallet, then click again to finish it.`);
         }
-      );
-
-      console.log("TX SENT:", sig);
-
-    //  const confirmation = await connection.confirmTransaction(
-    //   {
-    //     signature: sig,
-    //     blockhash: latestBlockhash.blockhash,
-    //     lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-    //   },
-    //   "confirmed"
-    // );
-
-
-    console.log("Waiting for confirmation...");
-
-    try {
-      const confirmation = await Promise.race([
-        connection.confirmTransaction(
-          {
-            signature: sig,
-            blockhash: latestBlockhash.blockhash,
-            lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-          },
-          "confirmed"
-        ),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('confirm timeout')), 20000))
-      ]);
-
-      if (confirmation.value?.err) {
-        throw new Error("Transaction failed on-chain");
+        clearSolPayment();
+        payment = null;
       }
 
-    } catch (e) {
-      console.log("Confirm timeout — falling back to signature check...");
+      if (!payment) {
+        const created = await fetch('/api/create-sol-order', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            wallet,
+            tier: currentTier,
+            email
+          })
+        }).then(r => r.json());
 
-      const tx = await connection.getTransaction(sig, {
-        maxSupportedTransactionVersion: 0,
-      });
+        if (created?.error) {
+          throw new Error(created.error);
+        }
 
-      if (!tx) {
-        throw new Error("Transaction not found");
-      }
-
-      // 🔥 THIS is the real check
-      if (tx.meta?.err) {
-        throw new Error("Transaction failed on-chain");
-      }
-
-      // 🔥 THIS confirms SOL actually moved
-      const postBalances = tx.meta.postBalances;
-      const preBalances = tx.meta.preBalances;
-
-      console.log("TX VALID — REAL PAYMENT CONFIRMED");
-
-
-      const status = await connection.getSignatureStatus(sig, {
-        searchTransactionHistory: true,
-      });
-
-      const value = status?.value;
-
-      if (value?.err) {
-        throw new Error("Transaction failed on-chain");
-      }
-
-      if (!value || value.confirmationStatus === "processed") {
-        throw new Error("Transaction not yet confirmed — try again shortly");
-      }
-    }
-
-   // await connection.confirmTransaction(sig, "confirmed");
-
-    // const confirmation = await connection.confirmTransaction(
-    //   {
-    //     signature: sig,
-    //     blockhash: latestBlockhash.blockhash,
-    //     lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-    //   },
-    //   "confirmed"
-    // );
-
-    // if (status.value.err) {
-    //   throw new Error("Transaction failed on-chain");
-    // }
-
-  
-
-    // let confirmed = false;
-
-    // for (let i = 0; i < 15; i++) 
-    // {
-    //   const status = await connection.getSignatureStatuses([sig]);
-    //   const info = status?.value?.[0];
-
-    //   console.log("STATUS:", info);
-
-    //   if (info?.err) {
-    //     throw new Error("Transaction failed on-chain");
-    //   }
-
-    //   if (
-    //       info &&
-    //       (info.confirmationStatus === "confirmed" ||
-    //       info.confirmationStatus === "finalized") &&
-    //       !info.err
-    //     )
-    //     {
-    //       confirmed = true;
-    //       break;
-    //     }
-
-    //     await new Promise(r => setTimeout(r, 2000));
-    // }
-
-    // if (!confirmed) {
-    //   throw new Error(
-    //     "Transaction not confirmed in time"
-    //   );
-    // }
-
-      console.log("SOL PAYMENT SUCCESS:", sig);
-
-      // 🔥 VERIFY PAYMENT ON BACKEND
-      const verify = await fetch('/api/verify-sol-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          signature: sig,
-          orderId: order.orderId,
+        payment = {
+          orderId: created.orderId,
+          lamports: created.lamports,
+          treasury: TREASURY_WALLETS.SolanaOASIS,
           wallet,
-          email,
           tier: currentTier,
-          testMode: TEST_MODE
-        })
-      });
-
-      const verifyData = await verify.json();
-
-      if (!verify.ok || !verifyData.success) {
-        throw new Error('Payment verification failed: ' + (verifyData.error || 'Unknown error'));
+          createdAt: Date.now(),
+          signature: null,
+          lastValidBlockHeight: null
+        };
+        saveSolPayment(payment);
       }
+
+      if (!payment.signature) {
+        const tx = solPaymentTransaction(walletProvider.publicKey, payment);
+        tx.feePayer = walletProvider.publicKey;
+
+        const latestBlockhash = await connection.getLatestBlockhash("confirmed");
+        tx.recentBlockhash = latestBlockhash.blockhash;
+
+        const signed = await walletProvider.signTransaction(tx);
+        const sentSig = await connection.sendRawTransaction(
+          signed.serialize(),
+          {
+            skipPreflight: false,
+            preflightCommitment: "confirmed",
+          }
+        );
+
+        // Stored at once: from here on SOL may move, so this order is never paid twice.
+        payment.signature = sentSig;
+        payment.lastValidBlockHeight = latestBlockhash.lastValidBlockHeight;
+        saveSolPayment(payment);
+        console.log("TX SENT:", sentSig);
+      }
+
+      btn.innerHTML = '<span class="spinner"></span>CONFIRMING PAYMENT...';
+      const outcome = await settleSolPayment(payment);
+
+      if (!outcome.success) {
+        if (outcome.status >= 500) {
+          throw new Error('The payment check failed on the server. Click again to retry; you will not be charged again.');
+        }
+        if (await solPaymentCanNeverSettle(connection, payment)) {
+          payment.signature = null;
+          payment.lastValidBlockHeight = null;
+          saveSolPayment(payment);
+          throw new Error('The payment did not complete on Solana, so no SOL was taken. Click again to pay.');
+        }
+        if (outcome.status === 202) {
+          throw new Error('Your payment was sent and is still being finalized on Solana. Click again in a minute to finish; you will not be charged again.');
+        }
+        clearSolPayment();
+        throw new Error(`Payment verification failed: ${outcome.error || 'Unknown error'}. Payment reference: ${payment.signature}`);
+      }
+
+      console.log("SOL PAYMENT SETTLED:", payment.signature);
+      order = { orderId: payment.orderId };
+      sig = payment.signature;
+      solPaid = true;
     }
 
-    await mint(order.orderId, sig, wallet, email);
+    const minted = await mint(order.orderId, sig, wallet, email);
+    if (minted && solPaid) clearSolPayment();
     // setOasisStatus(`⛓ Minting on ${chain.label}...`, 'var(--cyan)');
     // btn.innerHTML = '<span class="spinner"></span>MINTING ON-CHAIN...';
 
@@ -4071,7 +3966,7 @@ async function handleOasisMint() {
     // const res  = await fetch('/api/oasis', {
     //   method: 'POST',
     //   headers: { 'Content-Type': 'application/json' },
-    //   body: JSON.stringify({ payload })
+    //   body: JSON.stringify({ orderId })
     // });
 
     // const data = await res.json();
@@ -4094,7 +3989,7 @@ async function handleOasisMint() {
     // await showSuccess('oasis', txHash, {
     //   email,
     //   chain: chain.label,
-    //   txLine: `🌀 Minted via OASIS · ${chain.label}${txLine}<br>📧 Confirmation: ${email}`
+    //   txLine: `🌀 Minted via OASIS · ${escapeHtml(chain.label)}${txLine}<br>📧 Confirmation: ${escapeHtml(email)}`
     // });
 
   } catch(e) {
@@ -4135,31 +4030,12 @@ async function mint(orderId, paymentSignature, wallet, email) {
     setOasisStatus(`⛓ Minting on ${chain.label}...`, 'var(--cyan)');
     btn.innerHTML = '<span class="spinner"></span>MINTING ON-CHAIN...';
 
-    const payload = {
-      Title:                     tier.title,
-      Description:               `OASIS Founder Access NFT — ${tier.badge}`,
-      Symbol:                    'OASISFNDR',
-      OnChainProvider:           chain.onChain,
-      OffChainProvider:          { value: 23, name: 'MongoDBOASIS' },
-      NFTOffChainMetaType:       { value: 3,  name: 'ExternalJsonURL' },
-      NFTStandardType:           chain.nftStd,
-      JSONMetaDataURL:           ({ genesis: 'https://gateway.irys.xyz/6VTb9VSyWbg4Az158udJivkLbAZoQe6KDtNF8zEoJ3Qz', core: 'https://gateway.irys.xyz/F6cKmTzoDawkrorJT4jfngAYEDWQcvY7UkBCVf6YdRdg', supporter: 'https://gateway.irys.xyz/7qVgd4m7d9hWAsbyV6yyjZYCXAtFskuMkvN1zDWfXSJw' })[currentTier],
-      ImageUrl:                  ({ genesis: 'https://gateway.irys.xyz/HzQmmCiM2iWsS94BuZhTuGwBMTzpaEaVnYC7rXe2fTod', core: 'https://gateway.irys.xyz/CydoH7RJLY6WoezqDQhQJ9Sq6h2Rs5Dibmz21sNHicn7', supporter: 'https://gateway.irys.xyz/HoYjMGJJNMp2rSu8Nvk54W8khzfa85ztWGyzDgH6t87M' })[currentTier],
-      ThumbnailUrl:              ({ genesis: 'https://gateway.irys.xyz/HzQmmCiM2iWsS94BuZhTuGwBMTzpaEaVnYC7rXe2fTod', core: 'https://gateway.irys.xyz/CydoH7RJLY6WoezqDQhQJ9Sq6h2Rs5Dibmz21sNHicn7', supporter: 'https://gateway.irys.xyz/HoYjMGJJNMp2rSu8Nvk54W8khzfa85ztWGyzDgH6t87M' })[currentTier],
-      NumberToMint:              1,
-      StoreNFTMetaDataOnChain:   false,
-      SendToAddressAfterMinting: wallet,
-      WaitTillNFTSent:           true,
-      WaitForNFTToSendInSeconds: 60,
-      AttemptToSendEveryXSeconds: 5,
-      MetaData: { tier: currentTier, badge: tier.badge, email, orderId: orderId || null, paymentSignature: paymentSignature }
-    };
-
     console.log("calling oasis mint api...");
+    // The server builds the mint request from the paid order; only its id is sent.
     const res  = await fetch('/api/oasis', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload })
+      body: JSON.stringify({ orderId })
     });
 
     const data = await res.json();
@@ -4175,7 +4051,7 @@ async function mint(orderId, paymentSignature, wallet, email) {
       : `https://etherscan.io/tx/${txHash}`;
 
     const txLine = txHash
-      ? `<br>Tx: <a href="${explorerUrl}" target="_blank" style="color:var(--cyan)">${txHash.slice(0,24)}...${txHash.slice(-8)}</a>`
+      ? `<br>Tx: <a href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener" style="color:var(--cyan)">${escapeHtml(txHash.slice(0,24))}...${escapeHtml(txHash.slice(-8))}</a>`
       : '';
 
     closeModal();
@@ -4183,11 +4059,12 @@ async function mint(orderId, paymentSignature, wallet, email) {
     await showSuccess('oasis', txHash, {
       email,
       chain: chain.label,
-      txLine: `🌀 Minted via OASIS · ${chain.label}${txLine}<br>📧 Confirmation: ${email}`,
+      txLine: `🌀 Minted via OASIS · ${escapeHtml(chain.label)}${txLine}<br>📧 Confirmation: ${escapeHtml(email)}`,
       activationUrl: data.activationUrl || null,
       activationLabel: data.activationLabel || null,
       earlyBird: data.earlyBird || false
     });
+    return true;
 
   } catch(e) {
     errEl.textContent = 'Mint failed: ' + (e.message || 'Unknown error');
@@ -4196,6 +4073,7 @@ async function mint(orderId, paymentSignature, wallet, email) {
     btn.textContent = '🌀 MINT WITH OASIS';
     setOasisStatus('❌ ' + (e.message || 'Mint failed'), 'var(--red)');
     console.log("error in mint function: ", e);
+    return false;
   }
   finally {
     btn.disabled = false;
@@ -4260,20 +4138,6 @@ async function mint(orderId, paymentSignature, wallet, email) {
 // }
 
 
-async function sendConfirmationEmail({ email, tierTitle, tierBadge, chain, txHash, nftImage, testMode, activationUrl, activationLabel, earlyBird }) {
-  const body = JSON.stringify({ email, tierTitle, tierBadge, chain, txHash, nftImage, testMode, activationUrl, activationLabel, earlyBird });
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const res = await fetch('/api/sendEmail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-      if (res.ok) return;
-      console.warn(`Email send attempt ${attempt} failed with status ${res.status}`);
-    } catch(e) {
-      console.warn(`Email send attempt ${attempt} error:`, e.message);
-    }
-    if (attempt < 3) await new Promise(r => setTimeout(r, 3000 * attempt));
-  }
-}
-
 // ── STARFIELD ──
 (function(){
   const c=document.getElementById('stars-canvas'),ctx=c.getContext('2d');let stars=[];
@@ -4304,19 +4168,10 @@ function initTestMode() {
 }
 
 // ── GIFT OVERRIDE UI ──
-async function checkEmailOverride(email) {
+async function checkEmailOverride() {
+  // Override data is not served publicly. Gifts are claimed with an emailed code.
   giftOverridePrice = null;
-  if (!email || !email.includes('@')) { updateGiftUI(null); return; }
-  try {
-    const res = await fetch(`/api/config?email=${encodeURIComponent(email)}`);
-    if (!res.ok) { updateGiftUI(null); return; }
-    const data = await res.json();
-    if (data.overrides) {
-      const op = data.overrides[`${currentTier}Price`];
-      giftOverridePrice = (op !== null && op !== undefined) ? op : null;
-    }
-  } catch { /* non-fatal — fall through to normal flow */ }
-  updateGiftUI(giftOverridePrice);
+  updateGiftUI(null);
 }
 
 function updateGiftUI(overridePrice) {
@@ -4330,7 +4185,6 @@ function updateGiftUI(overridePrice) {
   const t            = TIERS[currentTier];
 
   if (overridePrice === null || overridePrice === undefined) {
-    if (bannerEl)     bannerEl.style.display = 'none';
     if (noteEl)       noteEl.style.display = 'none';
     if (cardEl)       cardEl.style.display = '';
     if (priceEl && t) { priceEl.textContent = t.fiatDisplay; priceEl.style.color = t.fiatColor || 'var(--gold)'; }
@@ -4392,13 +4246,18 @@ async function claimGiftFromModal() {
   const btn = document.getElementById('giftBannerBtn');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner"></span>CLAIMING...';
+  const post = async (extra) => (await fetch('/api/gift-order', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, tier: currentTier, wallet, ...extra })
+  })).json();
   try {
-    const giftRes = await fetch('/api/gift-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, tier: currentTier, wallet, testMode: TEST_MODE })
-    });
-    const giftData = await giftRes.json();
+    let giftData = await post({});
+    if (giftData.codeSent) {
+      const code = window.prompt('If ' + email + ' has a gift for this tier, we have emailed it a one-time code. Enter it here:');
+      if (!code) { errEl.textContent = 'A code is required to claim the gift.'; errEl.style.display = 'block'; return; }
+      giftData = await post({ code: code.trim() });
+    }
     if (!giftData.success) {
       errEl.textContent = giftData.error || 'Gift claim failed.';
       errEl.style.display = 'block';
@@ -4412,7 +4271,7 @@ async function claimGiftFromModal() {
     errEl.style.display = 'block';
   } finally {
     btn.disabled = false;
-    btn.textContent = '🎁 CLAIM FREE GIFT';
+    btn.textContent = '🎁 CLAIM GIFT';
   }
 }
 

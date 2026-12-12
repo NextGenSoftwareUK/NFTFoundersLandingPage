@@ -5,7 +5,8 @@
     "reset:counts": "node scripts/reset-redis.mjs --counts --yes",
     "reset:orders": "node scripts/reset-redis.mjs --orders --locks --yes",
     "reset:dry": "node scripts/reset-redis.mjs --dry-run",
-    "reset:dry:test": "node scripts/reset-redis.mjs --dry-run --test"
+    "reset:dry:test": "node scripts/reset-redis.mjs --dry-run --test",
+    "test": "node --test tests/"
   },
   "dependencies": {
     "@irys/sdk": "^0.2.11",

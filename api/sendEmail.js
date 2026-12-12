@@ -1,6 +1,13 @@
-import founderActivation from './_lib/founderActivation.cjs';
-import { randomUUID } from 'node:crypto';
-import { createClient } from "redis";
+const crypto = require("crypto");
+const founderActivation = require("./_lib/founderActivation.cjs");
+const { buildConfirmationEmail } = require("../lib/confirmationEmail");
+
+// Constant-time comparison of a supplied secret with the configured one; false when either is missing.
+function secretMatches(supplied, expected) {
+  if (typeof supplied !== 'string' || typeof expected !== 'string' || !supplied || !expected) return false;
+  const digest = (v) => crypto.createHash('sha256').update(v).digest();
+  return crypto.timingSafeEqual(digest(supplied), digest(expected));
+}
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -9,6 +16,7 @@ let redisClient = null;
 let redisReady = null;
 async function ensureRedis() {
   if (!redisClient) {
+    const { createClient } = require("redis");
     redisClient = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
     redisClient.on("error", (err) => console.error("Redis error:", err));
   }
@@ -98,13 +106,10 @@ async function handleProcessEmailQueue(req, res) {
   return res.status(200).json({ success: true, ...results });
 }
 
-const TIER_LABELS = { genesis: '⚡ Genesis', core: '🔵 Core', supporter: '🟢 Supporter' };
-const NFT_IMAGES  = { genesis: 'https://gateway.irys.xyz/HzQmmCiM2iWsS94BuZhTuGwBMTzpaEaVnYC7rXe2fTod', core: 'https://gateway.irys.xyz/CydoH7RJLY6WoezqDQhQJ9Sq6h2Rs5Dibmz21sNHicn7', supporter: 'https://gateway.irys.xyz/HoYjMGJJNMp2rSu8Nvk54W8khzfa85ztWGyzDgH6t87M' };
 
 async function handleResendConfirmation(req, res) {
   const { orderId, secret } = req.body || {};
-  const envSecret = process.env.EMAIL_QUEUE_SECRET;
-  if (envSecret && secret !== envSecret) return res.status(401).json({ error: 'Unauthorized' });
+  if (!secretMatches(secret, process.env.EMAIL_QUEUE_SECRET)) return res.status(401).json({ error: 'Unauthorized' });
   if (!orderId) return res.status(400).json({ error: 'Missing orderId' });
 
   await ensureRedis();
@@ -114,22 +119,12 @@ async function handleResendConfirmation(req, res) {
   const order = JSON.parse(raw);
   if (order.status !== 'minted') return res.status(400).json({ error: `Order status is '${order.status}', not minted` });
 
-  const email     = order.email;
-  const tier      = order.tier || 'supporter';
-  const tierTitle = TIER_LABELS[tier] || tier;
-  const txHash    = order.mintTx || null;
-  const activationUrl  = order.avatarActivationUrl || null;
-  const activationLabel = order.avatarCreated ? 'Activate Your Avatar' : null;
-  const earlyBird = !!(await redisClient.sIsMember(`${P}waitlist:emails`, (email || '').toLowerCase().trim()));
-  const nftImage  = NFT_IMAGES[tier] || NFT_IMAGES.supporter;
-  const chain     = 'Solana SPL';
-  const testMode  = false;
+  if (!order.email) return res.status(400).json({ error: 'Order has no email address' });
 
-  if (!email) return res.status(400).json({ error: 'Order has no email address' });
-
-  // Reuse handleSendEmail by injecting into req.body
-  req.body = { email, tierTitle, tierBadge: tier, chain, txHash, nftImage, testMode, activationUrl, activationLabel, earlyBird };
-  return await handleSendEmail(req, res);
+  const earlyBird = !!(await redisClient.sIsMember(`${P}waitlist:emails`, order.email.toLowerCase().trim()));
+  const mail = buildConfirmationEmail({ order, earlyBird, testMode: TEST_MODE });
+  await resendWithRetry({ from: process.env.EMAIL_FROM, to: order.email, subject: mail.subject, html: mail.html });
+  return res.status(200).json({ success: true });
 }
 
 const ALLOWED_ORIGINS = new Set([
@@ -289,7 +284,7 @@ async function handleResendActivation(req, res) {
   }
 
   const email = record.email;
-  const activationKey = randomUUID();
+  const activationKey = crypto.randomUUID();
   await redisClient.set(P + 'avatar-activation:' + activationKey, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
 
   // Build activation URL and resend email
@@ -319,82 +314,7 @@ async function handleResendActivation(req, res) {
   return res.status(200).json({ success: true });
 }
 
-async function handleSendEmail(req, res) {
-  const {
-    email, tierTitle, tierBadge, chain, txHash,
-    nftImage, testMode, activationUrl, activationLabel, earlyBird
-  } = req.body;
-
-  if (!email || !tierTitle) return res.status(400).json({ error: 'Missing fields' });
-
-  const getExplorerUrl = (chainName, hash, isTestMode) => {
-    if (!hash) return null;
-    const c = chainName?.toLowerCase();
-    if (c?.includes('solana')) return isTestMode ? `https://explorer.solana.com/tx/${hash}?cluster=devnet` : `https://explorer.solana.com/tx/${hash}`;
-    if (c?.includes('ethereum')) return isTestMode ? `https://etherscan.io/tx/${hash}?testnet=true` : `https://etherscan.io/tx/${hash}`;
-    if (c?.includes('polygon')) return isTestMode ? `https://polygonscan.com/tx/${hash}?testnet=true` : `https://polygonscan.com/tx/${hash}`;
-    return null;
-  };
-
-  const explorerUrl = getExplorerUrl(chain, txHash, testMode);
-  const txLine = txHash ? `
-    <p style="margin:8px 0;color:#888">Transaction:
-      ${explorerUrl
-        ? `<a href="${explorerUrl}" style="color:#00e5ff;text-decoration:none" target="_blank">${txHash.slice(0,24)}...${txHash.slice(-8)} 🔗</a>`
-        : `<span style="color:#00e5ff">${txHash.slice(0,24)}...${txHash.slice(-8)}</span>`
-      }
-    </p>`
-  : '';
-
-  const imageLine = nftImage ? `
-    <div style="text-align:center;margin-bottom:24px">
-      <img src="${nftImage}" alt="Your OASIS Founder NFT"
-        style="max-width:280px;width:100%;border-radius:12px;border:1px solid #00e5ff44" />
-    </div>`
-  : '';
-
-  const activationSection = activationUrl ? `
-    <div style="background:#071022;border-radius:12px;padding:20px;margin-bottom:24px;border:1px solid #00e5ff33">
-      <p style="margin:0 0 10px;font-size:16px"><strong>Your OASIS Avatar Needs Activation</strong></p>
-      <p style="margin:0 0 14px;color:#888;font-size:13px">We found no existing avatar for this email, so one has been created for you. Activate it to verify your identity and choose a new password.</p>
-      <p style="margin:0 0 14px;color:#f0a500;font-size:12px">⚠️ This link expires in 30 days. If it expires, visit the portal and use the "Resend activation email" option.</p>
-      <a href="${activationUrl}" style="display:inline-block;padding:10px 18px;background:#00e5ff11;border:1px solid #00e5ff44;border-radius:8px;color:#00e5ff;text-decoration:none;font-size:13px;font-weight:600" target="_blank" rel="noopener">${activationLabel || 'Activate Your Avatar'}</a>
-    </div>
-  ` : '';
-
-  const subject = activationUrl
-    ? `Activate your OASIS Avatar — ${tierTitle}`
-    : `🌌 Your OASIS Founder NFT is confirmed — ${tierTitle}`;
-
-  await resendWithRetry({
-    from: process.env.EMAIL_FROM,
-    to: email,
-    subject,
-    html: `
-      <div style="background:#01040f;color:#e0e0e0;font-family:sans-serif;padding:40px;max-width:560px;margin:0 auto;border-radius:16px;border:1px solid #00e5ff22">
-        <h1 style="color:#00e5ff;margin:0 0 8px">${activationUrl ? 'MINT SUCCESSFUL + ACTIVATION REQUIRED' : 'MINT SUCCESSFUL'}</h1>
-        <p style="color:#888;margin:0 0 24px">${activationUrl ? 'Your NFT is confirmed and your avatar is ready for activation.' : 'Welcome to the OASIS, Founder.'}</p>
-        ${imageLine}
-        <div style="background:#0a0f2a;border-radius:12px;padding:24px;margin-bottom:24px">
-          <p style="margin:0 0 8px;font-size:18px"><strong>${tierTitle}</strong></p>
-          <p style="margin:8px 0;color:#888">Chain: ${chain}</p>
-          ${earlyBird ? `<p style="margin:8px 0;color:#00cc44;font-weight:700">🐦 Early Bird Supporter — you're one of the first to join the OASIS Founders program!</p>` : ''}
-          ${txLine}
-          ${explorerUrl ? `<a href="${explorerUrl}" style="display:inline-block;margin-top:12px;padding:8px 16px;background:#00e5ff11;border:1px solid #00e5ff44;border-radius:8px;color:#00e5ff;text-decoration:none;font-size:13px">View on Explorer →</a>` : ''}
-        </div>
-        ${activationSection}
-        <p style="color:#a8bfd8;font-size:13px">${activationUrl ? 'Your NFT has been linked to your OASIS avatar. Complete activation to choose your new password and finish setup.' : 'Your NFT grants you Founder access to the OASIS. It should appear in your wallet shortly.'}</p>
-        <p style="color:#a8bfd8;font-size:13px">Questions? Contact us on our telegram group: <a href="https://t.me/oasisweb4chat" style="color:#00e5ff;text-decoration:none">https://t.me/oasisweb4chat</a></p>
-        <hr style="border:none;border-top:1px solid #ffffff11;margin:24px 0">
-        <p style="color:#6a80a8;font-size:11px;margin:0">OASIS · Founder Access Program</p>
-      </div>
-    `
-  });
-
-  return res.status(200).json({ success: true });
-}
-
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   Object.entries(getCorsHeaders(req)).forEach(([k, v]) => res.setHeader(k, v));
   if (req.method === "OPTIONS") return res.status(204).end();
 
@@ -412,7 +332,7 @@ export default async function handler(req, res) {
     if (req.body?.action === 'resend-activation') return await handleResendActivation(req, res);
     if (req.body?.action === 'resend-confirmation') return await handleResendConfirmation(req, res);
     if (req.body?.action === 'process-email-queue') return await handleProcessEmailQueue(req, res);
-    return await handleSendEmail(req, res);
+    return res.status(400).json({ error: 'Unknown action' });
   } catch (e) {
     console.error('[sendEmail] error:', e.message);
     return res.status(500).json({ error: e.message });
