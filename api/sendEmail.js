@@ -206,11 +206,8 @@ async function handleActivate(req, res) {
   const pendingKey = issuanceId ? founderActivation.pendingKey(P, email) : null;
   const pending = pendingKey && JSON.stringify(founderActivation.pendingRecord(record));
   if (pendingKey) {
-    const claimed = await redisClient.eval(
-      "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
-      { keys: [pendingKey], arguments: [pending] }
-    );
-    if (claimed !== 1) return res.status(404).json({ error: 'Activation link has expired or already been used.' });
+    const claimed = await founderActivation.claimPendingActivation(redisClient, pendingKey, pending);
+    if (!claimed) return res.status(404).json({ error: 'Activation link has expired or already been used.' });
   }
 
   // Update the avatar's password using the Wizard JWT (backend now hashes via BCrypt)

@@ -1,0 +1,46 @@
+name: Founder activation Redis
+on:
+  pull_request:
+    branches: [dev]
+    paths: ['api/**', '.github/workflows/founder-activation-redis.yml', 'package-lock.json']
+permissions:
+  contents: read
+jobs:
+  pending-issuance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify an issued record can be claimed once
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const { randomUUID } = require('node:crypto');
+          const { createClient } = require('redis');
+          const { pendingKey, pendingRecord, claimPendingActivation } = require('./api/_lib/founderActivation.cjs');
+          (async () => {
+            const redis = createClient({ url: 'redis://127.0.0.1:6379', socket: { reconnectStrategy: false } });
+            await redis.connect();
+            const record = { email: 'fixture@example.invalid', username: 'fixture', avatarId: randomUUID(), issuanceId: randomUUID() };
+            const key = pendingKey(randomUUID() + ':', record.email);
+            try {
+              const serialized = JSON.stringify(pendingRecord(record));
+              await redis.set(key, serialized);
+              assert.equal(await claimPendingActivation(redis, key, serialized), true);
+              assert.equal(await redis.get(key), null);
+              assert.equal(await claimPendingActivation(redis, key, serialized), false);
+            } finally {
+              await redis.del(key);
+              await redis.quit();
+            }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
