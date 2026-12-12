@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { pendingKey } = require("./_lib/founderActivation.cjs");
 const { createClient } = require("redis");
 const { OASISClient } = require("@oasisomniverse/web4-api");
 
@@ -137,10 +138,12 @@ async function verifyAvatarEmail(oasis, token) {
   return res;
 }
 
-async function storeActivationRecord({ email, username, activationKey, avatarId, verificationToken, tempPassword, testMode }) {
-  const record = { email, username, activationKey, avatarId, verificationToken, tempPassword, testMode, createdAt: Date.now() };
-  await redis.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
-  return record;
+async function storeActivationRecord({ email, username, activationKey, avatarId }) {
+  const record = JSON.stringify({ email, username, avatarId, issuanceId: activationKey });
+  await redis.multi()
+    .set(P + 'avatar-activation:' + activationKey, record, { EX: ACTIVATION_TTL_SECONDS })
+    .set(pendingKey(P, email), record)
+    .exec();
 }
 
 function buildActivationUrl({ email, activationKey }) {
@@ -207,7 +210,6 @@ export default async function handler(req, res) {
 
     let buyerAvatarId = null;
     let buyerAvatar   = null;
-    let buyerTempPassword      = null;
     let buyerVerificationToken = null;
     let createdNewAvatar       = false;
 
@@ -229,7 +231,6 @@ export default async function handler(req, res) {
             try {
               const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
               buyerAvatar            = reg.avatar;
-              buyerTempPassword      = reg.password;
               buyerVerificationToken = reg.verificationToken;
 
               if (buyerVerificationToken) {
@@ -316,14 +317,11 @@ export default async function handler(req, res) {
           username: buyerAvatar.username || null,
           activationKey,
           avatarId: buyerAvatarId,
-          verificationToken: buyerVerificationToken,
-          tempPassword: buyerTempPassword,
-          testMode,
         });
 
         avatarProvision.activationKey = activationKey;
         avatarProvision.activationUrl = activationUrl;
-        console.log('[oasis] step 8: activation record stored, url:', activationUrl);
+        console.log('[oasis] step 8: activation record stored');
       }
     } else {
       avatarProvision.warning = avatarProvision.warning || 'No buyer avatar resolved — NFT minted under platform account';
