@@ -1,7 +1,10 @@
 name: Founder activation Redis
 on:
+  push:
+    branches: [work/mike-oportal-founder-resend]
   pull_request:
     branches: [dev]
+    types: [ready_for_review, reopened]
     paths: ['api/**', '.github/workflows/founder-activation-redis.yml', 'package-lock.json']
 permissions:
   contents: read
