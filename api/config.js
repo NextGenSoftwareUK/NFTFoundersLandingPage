@@ -1,6 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
-const { markOrderMinted } = require('../lib/mint');
+const { markOrderMinted, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -173,7 +173,9 @@ module.exports = async function handler(req, res) {
     const all = await loadOrders(redis, orderKeys);
     all.sort((a, b) => rankOf(a) - rankOf(b) || (b.createdAt || 0) - (a.createdAt || 0));
     const settledCount = all.filter((o) => rankOf(o) < 4).length;
-    const orders = all.slice(0, settledCount + OTHER_ORDERS_CAP);
+    // An undecided order carries the time from which a retry is allowed (OASIS may still be working until then).
+    const orders = all.slice(0, settledCount + OTHER_ORDERS_CAP)
+      .map((o) => (UNKNOWN_STATES.has(o.status) ? { ...o, retryAfter: retryNotBefore(o) } : o));
 
     return res.json({
       testMode: TEST_MODE,

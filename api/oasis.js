@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const { getRedis } = require("../lib/redisClient");
 const { adminRefusal } = require("../lib/adminAuth");
 const { OASISClient } = require("@oasisomniverse/web4-api");
-const { mintPaidOrder, isClearRefusal } = require("../lib/mint");
+const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
 const { buildConfirmationEmail } = require("../lib/confirmationEmail");
@@ -237,7 +237,7 @@ async function handler(req, res) {
           payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
           payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
           payload.Price = order.priceSOL || 0;
-          payload.WaitForNFTToMintInSeconds = 300;
+          payload.WaitForNFTToMintInSeconds = MINT_WAIT_SECONDS;
           payload.FreezeMetadata = true;
 
           state.isEarlyBird = recipientEmail
