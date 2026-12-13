@@ -3113,9 +3113,12 @@ function updateOasisPrice() {
 // Shows the SOL rate and the current tier's price in SOL: the price of an accepted discount code, otherwise
 // the list price.
 function showSolPrice(solPrice) {
-  const usd = giftOverridePrice > 0 ? giftOverridePrice : Number(TIERS[currentTier].fiatDisplay.replace(/[^0-9.]/g, ''));
+  const discounted = giftOverridePrice > 0;
+  const usd = discounted ? giftOverridePrice : Number(TIERS[currentTier].fiatDisplay.replace(/[^0-9.]/g, ''));
+  const amountEl = document.getElementById('nftSolPrice');
   document.getElementById('solPriceOASIS').innerText = `$${solPrice.toFixed(2)} USD`;
-  document.getElementById('nftSolPrice').innerText = `${(usd / solPrice).toFixed(4)} SOL`;
+  amountEl.innerText = `${(usd / solPrice).toFixed(4)} SOL`;
+  amountEl.style.color = discounted ? '#ffb300' : '#00e5ff';
 }
 
 function setOasisStatus(msg, color) {
@@ -3830,10 +3833,14 @@ function updateGiftUI(overridePrice) {
   const fiatBtnEl    = document.getElementById('fiatConfirm');
   const oasisBtnEl   = document.getElementById('oasisConfirm');
   const t            = TIERS[currentTier];
+  const solRateEl    = document.getElementById('solPriceOASIS');
+  // The SOL rate on screen, once the first rate has arrived.
+  const solRate      = solRateEl ? parseFloat(solRateEl.textContent.replace(/[^0-9.]/g, '')) : NaN;
 
   if (overridePrice === null || overridePrice === undefined) {
     // No discount applies: the gift offer, which an accepted discount hides, is shown again.
     if (bannerEl)     bannerEl.style.display = 'block';
+    if (solRate > 0)  showSolPrice(solRate);
     if (noteEl)       noteEl.style.display = 'none';
     if (cardEl)       cardEl.style.display = '';
     if (priceEl && t) { priceEl.textContent = t.fiatDisplay; priceEl.style.color = t.fiatColor || 'var(--gold)'; }
@@ -3843,7 +3850,6 @@ function updateGiftUI(overridePrice) {
     return;
   }
   const solPriceEl   = document.getElementById('nftSolPrice');
-  const solRateEl    = document.getElementById('solPriceOASIS');
 
   if (overridePrice === 0) {
     if (bannerEl)     bannerEl.style.display = 'block';
@@ -3855,13 +3861,7 @@ function updateGiftUI(overridePrice) {
     if (fiatBtnEl)    fiatBtnEl.textContent = '🎁 CLAIM FREE GIFT';
     if (oasisBtnEl)   oasisBtnEl.textContent = '🎁 CLAIM FREE GIFT';
   } else {
-    // Re-compute SOL equivalent using the live rate shown on screen
-    const rateText = solRateEl ? solRateEl.textContent.replace(/[^0-9.]/g, '') : '';
-    const solRate = parseFloat(rateText);
-    if (solPriceEl && solRate > 0) {
-      solPriceEl.textContent = `${(overridePrice / solRate).toFixed(4)} SOL`;
-      solPriceEl.style.color = '#ffb300';
-    }
+    if (solRate > 0)  showSolPrice(solRate); // the SOL equivalent at the live rate shown on screen
     if (bannerEl)     bannerEl.style.display = 'none';
     if (priceEl)      { priceEl.textContent = `$${Number(overridePrice).toLocaleString()} USD`; priceEl.style.color = '#ffb300'; }
     if (oasisPriceEl) { oasisPriceEl.textContent = `$${Number(overridePrice).toLocaleString()} USD`; oasisPriceEl.style.color = '#ffb300'; }
