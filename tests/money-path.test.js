@@ -456,6 +456,9 @@ function fakeStripe() {
   };
 }
 
+// Code requests are answered after a fixed pause (lib/emailCode.js); the tests skip the wait.
+const noPause = async () => {};
+
 async function discountSetup(meta = { supporterPrice: 100 }) {
   const ctx = await setup(null);
   if (meta) await setOverride(ctx.world, meta);
@@ -467,7 +470,7 @@ async function discountSetup(meta = { supporterPrice: 100 }) {
     stripe,
     card: ctx.world.handler('api/createPayment.js').createHandler(deps),
     sol: ctx.world.handler('api/create-sol-order.js').createHandler({ ...deps, env: { TREASURY_WALLET_SOL: H.TREASURY } }),
-    gift: ctx.world.handler('api/gift-order.js')
+    gift: ctx.world.handler('api/gift-order.js').createHandler({ wait: noPause })
   };
 }
 
