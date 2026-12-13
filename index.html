@@ -3103,9 +3103,19 @@ function selectOasisChain(el)
 }
 
 function updateOasisPrice() {
+  // An accepted discount code keeps its price on this tab: the SOL order is created with the code.
+  if (giftOverridePrice > 0) return updateGiftUI(giftOverridePrice);
   const t = TIERS[currentTier];
   document.getElementById('oasisPrice').textContent = t.fiatDisplay;
   document.getElementById('oasisPrice').style.color = t.fiatColor;
+}
+
+// Shows the SOL rate and the current tier's price in SOL: the price of an accepted discount code, otherwise
+// the list price.
+function showSolPrice(solPrice) {
+  const usd = giftOverridePrice > 0 ? giftOverridePrice : Number(TIERS[currentTier].fiatDisplay.replace(/[^0-9.]/g, ''));
+  document.getElementById('solPriceOASIS').innerText = `$${solPrice.toFixed(2)} USD`;
+  document.getElementById('nftSolPrice').innerText = `${(usd / solPrice).toFixed(4)} SOL`;
 }
 
 function setOasisStatus(msg, color) {
@@ -3827,6 +3837,7 @@ function updateGiftUI(overridePrice) {
     if (noteEl)       noteEl.style.display = 'none';
     if (cardEl)       cardEl.style.display = '';
     if (priceEl && t) { priceEl.textContent = t.fiatDisplay; priceEl.style.color = t.fiatColor || 'var(--gold)'; }
+    if (oasisPriceEl && t) { oasisPriceEl.textContent = t.fiatDisplay; oasisPriceEl.style.color = t.fiatColor || 'var(--gold)'; }
     if (fiatBtnEl)    fiatBtnEl.textContent = '🔒 CONFIRM MINT';
     if (oasisBtnEl && !oasisBtnEl.disabled) oasisBtnEl.textContent = '🌀 MINT WITH OASIS';
     return;
@@ -4021,12 +4032,7 @@ window.addEventListener('load', () => {
       .then(r => r.json())
       .then(data => {
         if (!data.price) return;
-        const solPrice = Number(data.price);
-        const tier = TIERS[currentTier];
-        const nftUsdPrice = Number(tier.fiatDisplay.replace(/[^0-9.]/g, ""));
-        const nftInSol = nftUsdPrice / solPrice;
-        document.getElementById("solPriceOASIS").innerText = `$${solPrice.toFixed(2)} USD`;
-        document.getElementById("nftSolPrice").innerText = `${nftInSol.toFixed(4)} SOL`;
+        showSolPrice(Number(data.price));
       })
       .catch(err => console.error("sol-price fetch error:", err));
   };
