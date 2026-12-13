@@ -1,6 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
-const { markOrderMinted, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
+const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -119,11 +119,11 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'delete-order') {
-      const { orderId } = req.body;
+      const { orderId, place } = req.body;
       if (!orderId) return res.status(400).json({ error: 'orderId required' });
-      const deleted = await redis.del(`${P}order:${orderId}`);
-      if (!deleted) return res.status(404).json({ error: 'Order not found' });
-      return res.json({ success: true });
+      // An order whose mint outcome is unknown needs place: 'release' or 'keep' (see lib/mint.js).
+      const out = await deleteOrder({ redis, prefix: P, orderId, place });
+      return res.status(out.status).json(out.body);
     }
 
     if (action === 'reset-all') {

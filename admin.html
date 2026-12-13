@@ -585,9 +585,9 @@ function render({ testMode, mintCounts, limits, waitlist, orders }) {
 document.getElementById('main-content').addEventListener('click', (ev) => {
   const t = ev.target.closest('[data-action]');
   if (!t) return;
-  const { action, id, email, emails } = t.dataset;
+  const { action, id, email, emails, place } = t.dataset;
   if (action === 'toggle-detail') toggleDetail(id);
-  else if (action === 'delete-order') deleteOrder(id);
+  else if (action === 'delete-order') deleteOrder(id, place);
   else if (action === 'mark-minted') markMinted(id);
   else if (action === 'retry-mint') retryMint(id);
   else if (action === 'copy-emails') copyEmails(JSON.parse(emails));
@@ -806,13 +806,20 @@ function orderActionError(data, fallback) {
   return new Error((data && data.error) || fallback);
 }
 
-async function deleteOrder(orderId) {
-  if (!confirm(`Delete order ${orderId}?\n\nThis removes it from Redis only — the on-chain NFT is unaffected.`)) return;
+// place: for an order whose mint outcome is unknown, 'release' gives its supply place back to the tier and
+// 'keep' leaves the tier count as it is. Other orders are deleted without one.
+async function deleteOrder(orderId, place) {
+  const question = place === 'release'
+    ? `Delete order ${orderId} and release its supply place?\n\nOnly do this when the wallet on chain shows no NFT for this order: the place goes back to the tier.`
+    : place === 'keep'
+      ? `Delete order ${orderId} and keep its supply place?\n\nThe tier keeps counting this place, for example because the NFT exists on chain.`
+      : `Delete order ${orderId}?\n\nThis removes it from Redis only — the on-chain NFT is unaffected.`;
+  if (!confirm(question)) return;
   try {
     const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: sessionPw, action: 'delete-order', orderId }) });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Delete failed');
+      body: JSON.stringify({ password: sessionPw, action: 'delete-order', orderId, place }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw orderActionError(data, 'Delete failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
 }

@@ -317,6 +317,69 @@ test('an order left in minting by a stopped function can be closed or retried on
   assert.equal(await ctx.world.redis.get('mint_count:supporter'), '1');
 });
 
+const deleteOrder = (config, extra = {}) => call(config, { action: 'delete-order', password: ADMIN, orderId: 'o1', ...extra });
+
+test('deleting an undecided order needs a choice about its supply place', async () => {
+  const { world, config } = await unknownOrder();
+  await elapse(world);
+  for (const place of [undefined, '', 'both']) {
+    const res = await deleteOrder(config, { place });
+    assert.equal(res.code, 400, JSON.stringify(res.body));
+    assert.equal(res.body.choosePlace, true);
+  }
+  assert.equal((await readOrder(world)).status, 'mint_unknown');
+  assert.equal(await world.redis.get('mint_count:supporter'), '1');
+});
+
+test('deleting an undecided order and releasing its place gives the place back to the tier', async () => {
+  const { world, config } = await unknownOrder();
+  await elapse(world);
+  const res = await deleteOrder(config, { place: 'release' });
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body, { success: true, placeReleased: true });
+  assert.equal(await world.redis.get('order:o1'), null);
+  assert.equal(await world.redis.get('mint_count:supporter'), '0');
+  assert.equal(await world.redis.get('mintlock:o1'), null);
+});
+
+test('deleting an undecided order and keeping its place leaves the tier count as it is', async () => {
+  const { world, config } = await unknownOrder();
+  await elapse(world);
+  const res = await deleteOrder(config, { place: 'keep' });
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body, { success: true, placeReleased: false });
+  assert.equal(await world.redis.get('order:o1'), null);
+  assert.equal(await world.redis.get('mint_count:supporter'), '1');
+  assert.equal(await world.redis.get('mintlock:o1'), null);
+});
+
+test('deleting an undecided order waits while a mint may still be running, and says until when', async () => {
+  const { world, config } = await unknownOrder();
+  // The lock from the unknown outcome is still held.
+  const held = await deleteOrder(config, { place: 'keep' });
+  assert.equal(held.code, 409, JSON.stringify(held.body));
+  assert.ok(held.body.retryAfter > Date.now());
+  // Without the lock, releasing the place still waits for the lock time since the last request.
+  await world.redis.del('mintlock:o1');
+  const early = await deleteOrder(config, { place: 'release' });
+  assert.equal(early.code, 409, JSON.stringify(early.body));
+  assert.equal(early.body.retryAfter, (await readOrder(world)).mintUnknownAt + MINT_LOCK_TTL_SECONDS * 1000);
+  assert.equal(await world.redis.get('mintlock:o1'), null);
+  assert.equal(await world.redis.get('mint_count:supporter'), '1');
+  assert.equal((await readOrder(world)).status, 'mint_unknown');
+});
+
+test('a paid or minted order is still deleted without a choice, and its count is left alone', async () => {
+  const { world, config } = await setup(paidOrder());
+  world.redis.m.set('mint_count:supporter', '3');
+  assert.equal((await deleteOrder(config)).code, 200);
+  assert.equal(await world.redis.get('order:o1'), null);
+  await world.redis.set('order:o1', JSON.stringify(paidOrder({ status: 'minted', used: true })));
+  assert.equal((await deleteOrder(config, { place: 'release' })).code, 200);
+  assert.equal(await world.redis.get('mint_count:supporter'), '3');
+  assert.equal((await deleteOrder(config)).code, 404);
+});
+
 test('every wait the mint request asks OASIS for fits inside a function time limit every plan allows', async () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
   const limit = cfg.functions && cfg.functions['api/oasis.js'] && cfg.functions['api/oasis.js'].maxDuration;
