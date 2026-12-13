@@ -5,6 +5,7 @@ const H = require('./helpers');
 const { makeWorld, setEnv } = require('./harness');
 
 const realFetch = global.fetch;
+const noPause = async () => {};
 test.afterEach(() => { global.fetch = realFetch; });
 
 function setup() {
@@ -12,7 +13,7 @@ function setup() {
   process.env.OWNER_NOTIFICATION_EMAIL = 'owner@example.com';
   const world = makeWorld();
   global.fetch = world.fetch;
-  return { world, notify: world.handler('api/notify.js') };
+  return { world, notify: world.handler('api/notify.js').createHandler({ wait: noPause }) };
 }
 
 async function send(handler, body, ip = '203.0.113.5') {
@@ -98,4 +99,15 @@ test('only a confirmed address gets the early-bird attribute at mint', async () 
   await send(notify, { email: 'b@example.com', tier: 'core' });
   await send(notify, { email: 'b@example.com', tier: 'core', code: lastCode(world) });
   assert.equal(await mint('b@example.com', 'o2'), 'true');
+});
+
+test('a waitlist code request is answered after the same pause as the gift and discount code requests', async () => {
+  setEnv();
+  const world = makeWorld();
+  global.fetch = world.fetch;
+  let clock = 1_000_000;
+  const waits = [];
+  const notify = world.handler('api/notify.js').createHandler({ now: () => clock, wait: async (ms) => { waits.push(ms); clock += ms; } });
+  assert.equal((await send(notify, { email: 'a@example.com', tier: 'core' })).code, 202);
+  assert.deepEqual(waits, [require('../lib/emailCode').CODE_ANSWER_MS]);
 });

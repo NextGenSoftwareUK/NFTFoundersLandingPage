@@ -13,6 +13,7 @@ const LIST = 'list';
 
 // Waitlist sign-up in two steps. Without a code, a code is emailed to the address. With the code, the address
 // is added to the waitlist (which also gives the early-bird attribute at mint) and the owner is told.
+// deps.now() and deps.wait(ms) are the clock and the pause for the code answer time (replaced in tests).
 function createHandler(deps = {}) {
   const env = deps.env || process.env;
   const redisFor = deps.getRedis || getRedis;
@@ -35,7 +36,7 @@ function createHandler(deps = {}) {
       const eligible = async () => true;
       if (code === undefined || code === null || code === '') {
         const out = await issueCode({
-          redis, prefix, kind: 'waitlist', mail: address, tier: LIST, eligible, sendMail: mail,
+          redis, prefix, kind: 'waitlist', mail: address, tier: LIST, eligible, sendMail: mail, now: deps.now, wait: deps.wait,
           subject: 'Confirm your place on the OASIS Founders waitlist',
           intro: 'Your confirmation code is'
         });
