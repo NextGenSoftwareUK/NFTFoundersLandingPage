@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix } = require('../lib/serverConfig');
 const { createSolOrder } = require('../lib/orders');
+const { limitRoute } = require('../lib/rateLimit');
 
 function createHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -12,6 +13,8 @@ function createHandler(deps = {}) {
     if (req.method !== 'POST') return res.status(405).end();
     try {
       const redis = await redisFor();
+      const body = req.body || {};
+      if (await limitRoute({ redis, prefix: keyPrefix(env), req, res, route: 'createSolOrder', who: [body.email, body.wallet], now: deps.now })) return;
       const out = await createSolOrder({
         redis,
         prefix: keyPrefix(env),

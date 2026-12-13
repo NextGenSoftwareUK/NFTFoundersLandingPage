@@ -2,7 +2,7 @@
 // Expiries are recorded (not enforced) by Redis rules: EX sets one, KEEPTTL keeps it,
 // any other SET (also inside a script) clears it.
 class FakeRedis {
-  constructor() { this.m = new Map(); this.ttls = new Map(); this.sets = new Map(); this.isOpen = true; this.scanCalls = 0; }
+  constructor() { this.m = new Map(); this.ttls = new Map(); this.sets = new Map(); this.zs = new Map(); this.isOpen = true; this.scanCalls = 0; }
   async get(k) { return this.m.has(k) ? this.m.get(k) : null; }
   async set(k, v, opts = {}) {
     if (opts.NX && this.m.has(k)) return null;
@@ -32,6 +32,11 @@ class FakeRedis {
     const next = start + (opts.COUNT || 10);
     return { cursor: next >= all.length ? '0' : String(next), keys: all.slice(start, next) };
   }
+  // Sorted sets: members are kept as { value, score } and ordered by score.
+  async zAdd(k, e) { const z = this.zs.get(k) || []; [].concat(e).forEach((m) => z.push({ value: m.value, score: m.score })); this.zs.set(k, z); return 1; }
+  async zRemRangeByScore(k, min, max) { const z = this.zs.get(k) || []; const keep = z.filter((m) => m.score < min || m.score > max); this.zs.set(k, keep); return z.length - keep.length; }
+  async zCard(k) { return (this.zs.get(k) || []).length; }
+  async zRangeWithScores(k, a, b) { return [...(this.zs.get(k) || [])].sort((x, y) => x.score - y.score).slice(a, b + 1); }
   async connect() {}
   on() {}
   async del(k) {
@@ -58,7 +63,8 @@ function fakeRes() {
     status(c) { this.code = c; return this; },
     json(b) { this.body = b; return this; },
     end() { return this; },
-    setHeader() {}
+    headers: {},
+    setHeader(k, v) { this.headers[k] = v; }
   };
 }
 

@@ -47,6 +47,7 @@ class MemoryRedis {
     this.clockOffset = 0;
     // Runs once, just before the next write that marks an order paid (it may throw or change the store).
     this.beforePaidWrite = null;
+    this.zs = new Map(); // sorted sets, used by the request limits
   }
   now() { return Date.now() + this.clockOffset; }
   advance(ms) { this.clockOffset += ms; }
@@ -72,6 +73,11 @@ class MemoryRedis {
     return 'OK';
   }
   async setEx(k, ttl, v) { return this.set(k, v, { EX: ttl }); }
+  async zAdd(k, e) { const z = this.zs.get(k) || []; [].concat(e).forEach((m) => z.push({ value: m.value, score: m.score })); this.zs.set(k, z); return 1; }
+  async zRemRangeByScore(k, min, max) { const z = this.zs.get(k) || []; this.zs.set(k, z.filter((m) => m.score < min || m.score > max)); return 0; }
+  async zCard(k) { return (this.zs.get(k) || []).length; }
+  async zRangeWithScores(k, a, b) { return [...(this.zs.get(k) || [])].sort((x, y) => x.score - y.score).slice(a, b + 1); }
+  async expire() { return 1; }
   async del(k) { this.expiresAt.delete(k); return this.m.delete(k) ? 1 : 0; }
   async ttl(k) {
     this.purge(k);
@@ -105,7 +111,12 @@ const redisClient = {
   setEx: (...a) => world.redis.setEx(...a),
   del: (...a) => world.redis.del(...a),
   sendCommand: (...a) => world.redis.sendCommand(...a),
-  ttl: (...a) => world.redis.ttl(...a)
+  ttl: (...a) => world.redis.ttl(...a),
+  zAdd: (...a) => world.redis.zAdd(...a),
+  zRemRangeByScore: (...a) => world.redis.zRemRangeByScore(...a),
+  zCard: (...a) => world.redis.zCard(...a),
+  zRangeWithScores: (...a) => world.redis.zRangeWithScores(...a),
+  expire: (...a) => world.redis.expire(...a)
 };
 const fakeRedisModule = { createClient: () => redisClient };
 
@@ -240,6 +251,7 @@ const createSolOrder = loadHandler('api/create-sol-order.js');
 const verifySol = loadHandler('api/verify-sol-payment.js');
 
 // ---- request helpers ----
+let callCount = 0;
 async function call(handler, body) {
   const res = {
     statusCode: 200,
@@ -253,7 +265,7 @@ async function call(handler, body) {
   const saved = { log: console.log, warn: console.warn, error: console.error };
   console.log = console.warn = console.error = () => {};
   try {
-    await handler({ method: 'POST', headers: { 'content-type': 'application/json' }, query: {}, body }, res);
+    await handler({ method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': `198.51.100.${++callCount % 250}` }, query: {}, body }, res);
   } finally {
     Object.assign(console, saved);
   }
