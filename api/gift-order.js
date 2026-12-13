@@ -2,6 +2,7 @@ const { getRedis } = require('../lib/redisClient');
 const { keyPrefix } = require('../lib/serverConfig');
 const { claimGift } = require('../lib/gift');
 const { sendMail } = require('../lib/mailer');
+const { limitRoute } = require('../lib/rateLimit');
 
 function createHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -10,6 +11,8 @@ function createHandler(deps = {}) {
     if (req.method !== 'POST') return res.status(405).end();
     try {
       const redis = await (deps.getRedis || getRedis)();
+      const body = req.body || {};
+      if (await limitRoute({ redis, prefix: keyPrefix(env), req, res, route: 'giftOrder', who: [typeof body.email === 'string' ? body.email : null, body.wallet], now: deps.now })) return;
       const out = await claimGift({
         redis, prefix: keyPrefix(env), body: req.body, sendMail: deps.sendMail || sendMail, now: deps.now, wait: deps.wait
       });

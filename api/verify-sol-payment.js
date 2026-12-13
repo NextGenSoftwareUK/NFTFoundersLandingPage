@@ -1,6 +1,7 @@
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, solanaCluster } = require('../lib/serverConfig');
 const { verifySolOrderPayment } = require('../lib/payments');
+const { limitRoute } = require('../lib/rateLimit');
 
 function createHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -13,6 +14,7 @@ function createHandler(deps = {}) {
       // The network is chosen by server configuration; request fields do not select it.
       const cluster = solanaCluster(env);
       const redis = await redisFor();
+      if (await limitRoute({ redis, prefix: keyPrefix(env), req, res, route: 'verifySol', who: [orderId], now: deps.now })) return;
       const out = await verifySolOrderPayment({
         redis, connection: deps.connection || null, prefix: keyPrefix(env), cluster, signature, orderId, verify: deps.verify || undefined
       });
