@@ -284,6 +284,53 @@ test('admin mark-minted closes a mint_unknown order without minting', async () =
   assert.equal(await world.redis.get('mint_count:supporter'), '1');
 });
 
+const { buildConfirmationEmail } = require(path.join(ROOT, 'lib', 'confirmationEmail.js'));
+const resendTo = (world, to) => world.mails.filter((m) => m.url.includes('api.resend.com') && m.body && m.body.to === to);
+
+test('admin mark-minted sends the buyer the confirmation from the order template', async () => {
+  const { world, config } = await unknownOrder({ email: EMAIL });
+  await world.redis.sAdd('waitlist:emails', EMAIL);
+  await elapse(world);
+  const res = await call(config, { action: 'mark-minted', password: ADMIN, orderId: 'o1', mintTx: 'tx-seen-on-chain' });
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.equal(res.body.confirmation, 'sent');
+  const sent = resendTo(world, EMAIL);
+  assert.equal(sent.length, 1);
+  const expected = buildConfirmationEmail({ order: await readOrder(world), earlyBird: true, testMode: false });
+  assert.equal(sent[0].body.subject, expected.subject);
+  assert.equal(sent[0].body.html, expected.html);
+  assert.match(sent[0].body.html, /tx-seen-on-chain/);
+});
+
+test('admin mark-minted without a buyer email sends nothing, and a failed send still closes the order', async () => {
+  const none = await unknownOrder();
+  await elapse(none.world);
+  const quiet = await call(none.config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' });
+  assert.equal(quiet.code, 200);
+  assert.equal(quiet.body.confirmation, 'no-email');
+  assert.equal(none.world.mails.filter((m) => m.url.includes('api.resend.com')).length, 0);
+
+  const { world, config } = await unknownOrder({ email: EMAIL });
+  await elapse(world);
+  global.fetch = async () => ({ ok: false, status: 500, text: async () => '' });
+  const res = await call(config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' });
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.equal(res.body.confirmation, 'failed');
+  assert.equal((await readOrder(world)).status, 'minted');
+});
+
+test('a successful admin retry sends the buyer one confirmation from the order template', async () => {
+  const { world, oasis } = await unknownOrder({ email: EMAIL });
+  await elapse(world);
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  const sent = resendTo(world, EMAIL);
+  assert.equal(sent.length, 1);
+  const expected = buildConfirmationEmail({ order: await readOrder(world), earlyBird: false, testMode: false });
+  assert.equal(sent[0].body.subject, expected.subject);
+  assert.equal(sent[0].body.html, expected.html);
+});
+
 test('admin mark-minted needs the admin password and a mint_unknown order', async () => {
   const unknown = await unknownOrder();
   assert.equal((await call(unknown.config, { action: 'mark-minted', password: 'nope', orderId: 'o1' })).code, 401);

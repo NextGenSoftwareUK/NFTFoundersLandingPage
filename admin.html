@@ -833,6 +833,9 @@ async function markMinted(orderId) {
       body: JSON.stringify({ password: sessionPw, action: 'mark-minted', orderId, mintTx: tx.trim() || null }) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw orderActionError(data, 'Mark minted failed');
+    if (data.confirmation === 'failed') {
+      alert(`Order ${orderId} is closed as minted, but the confirmation email to the buyer could not be sent. Send it again with the resend-confirmation action (docs/email-resilience.md).`);
+    }
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
 }

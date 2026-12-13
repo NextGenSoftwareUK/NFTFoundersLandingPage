@@ -14,6 +14,9 @@ All Resend API calls retry automatically up to 3 times before failing. If all re
 ### Server-side (all Resend calls)
 `resendWithRetry()` in `api/sendEmail.js` and `api/oasis.js` retries each Resend API call up to 3 times with a 2s/4s backoff. If all 3 attempts fail, `sendEmail.js` pushes the payload to the Redis queue (see below). The owner notification in `oasis.js` is non-fatal and does not queue on failure.
 
+### Admin mark-minted (order whose mint outcome was unknown)
+When an admin marks such an order minted in `admin.html`, `api/config.js` sends the buyer the same confirmation as a public mint, through `sendOrderConfirmation()` in `lib/confirmationEmail.js` (one Resend request, not queued). The answer carries `confirmation: 'sent' | 'no-email' | 'failed'`, and the admin page shows an alert on `'failed'`: then use the manual resend endpoint below. A successful admin retry-mint sends the confirmation like any public mint.
+
 ---
 
 ## Redis Email Queue
