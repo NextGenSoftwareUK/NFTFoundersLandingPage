@@ -182,9 +182,12 @@ test('admin: the mark-minted and retry-mint actions reach the server with the ad
 // The admin page's own scripts in a minimal page. `respond(url, body)` answers its requests; dialogs are recorded.
 function loadAdmin({ respond = () => new Promise(() => {}), confirmAnswer = true, promptAnswer = '' } = {}) {
   const elements = new Map();
-  const byId = (id) => { if (!elements.has(id)) elements.set(id, makeElement({ id })); return elements.get(id); };
+  const w = { requests: [], alerts: [], confirms: [], listeners: {} };
+  const byId = (id) => {
+    if (!elements.has(id)) elements.set(id, makeElement({ id, addEventListener: (type, fn) => { w.listeners[`${id}:${type}`] = fn; } }));
+    return elements.get(id);
+  };
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
-  const w = { requests: [], alerts: [], confirms: [] };
   const ctx = {
     console: { log() {}, warn() {}, error() {} },
     setTimeout, clearTimeout,
@@ -243,6 +246,43 @@ test('admin: an undecided order shows until when a mint may still be running', (
   assert.match(waiting, new RegExp(`Wait until ${fmt(later)}`));
   const done = R.renderOrderRows([{ orderId: 'u1', status: 'mint_unknown', tier: 'core', type: 'card', retryAfter: now - 1 }], fmt, now);
   assert.doesNotMatch(done, /Wait until/);
+});
+
+test('admin: an undecided order is deleted only with a choice about its supply place', () => {
+  const html = R.renderOrderRows([
+    { orderId: 'u1', status: 'mint_unknown', tier: 'core', type: 'card' },
+    { orderId: 'm1', status: 'minting', tier: 'core', type: 'card' },
+    { orderId: 'p1', status: 'paid', tier: 'core', type: 'card' }
+  ], fmt);
+  for (const id of ['u1', 'm1']) {
+    assert.match(html, new RegExp(`data-action="delete-order" data-id="${id}" data-place="keep"`));
+    assert.match(html, new RegExp(`data-action="delete-order" data-id="${id}" data-place="release"`));
+    assert.doesNotMatch(html, new RegExp(`data-action="delete-order" data-id="${id}" (?!data-place)`));
+  }
+  assert.match(html, /data-action="delete-order" data-id="p1"/);
+  assert.doesNotMatch(html, /data-id="p1" data-place/);
+});
+
+test('admin: the delete buttons send the chosen place, and a refused delete says until when', async () => {
+  const retryAfter = Date.UTC(2026, 0, 1, 12, 15, 0);
+  const { w } = loadAdmin({
+    respond: (url, body) => (body && body.action === 'delete-order'
+      ? reply(409, { error: 'A mint may still be running at OASIS.', retryAfter })
+      : reply(500, {}))
+  });
+  const click = w.listeners['main-content:click'];
+  assert.ok(click, 'the order list handles clicks');
+  for (const place of ['release', 'keep']) {
+    const target = { dataset: { action: 'delete-order', id: 'u1', place } };
+    click({ target: { closest: () => target } });
+  }
+  await new Promise((r) => setTimeout(r, 10));
+  const sent = w.requests.filter((r) => r.body && r.body.action === 'delete-order').map((r) => r.body.place);
+  assert.deepEqual(sent, ['release', 'keep']);
+  assert.match(w.confirms[0], /release its supply place/);
+  assert.match(w.confirms[1], /keep its supply place/);
+  assert.equal(w.alerts.length, 2, JSON.stringify(w.alerts));
+  assert.ok(w.alerts.every((a) => a.includes(`Wait until ${new Date(retryAfter).toLocaleString()}`)), JSON.stringify(w.alerts));
 });
 
 test('admin: a retry refused for the wait tells the admin until when', async () => {
