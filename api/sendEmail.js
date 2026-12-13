@@ -4,6 +4,9 @@ const { checkSecret, sendRefusal } = require("../lib/adminAuth");
 const { limitRoute } = require("../lib/rateLimit");
 const { maskEmail, safeMessage } = require("../lib/mask");
 const { loadRecord, removeActivation, activationLinkForOrder, orderIdForEmail } = require("../lib/activation");
+const { CODE_ANSWER_MS } = require("../lib/emailCode");
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The scheduled job (Vercel cron) sends Authorization: Bearer <CRON_SECRET>. It is checked here, once, in
 // constant time; while CRON_SECRET is not set every request for the queue is refused.
@@ -232,15 +235,23 @@ async function handleActivate(req, res) {
 
 // Sends the activation link again, and nothing else: no avatar is changed and no platform login is used.
 // The link goes only to the email stored on a minted order whose avatar is still waiting. Every answer is the
-// same, so it does not show which addresses have an avatar.
-async function handleResendActivation(req, res) {
+// same, and is sent no sooner than CODE_ANSWER_MS after the request passed the limits, whether or not a link
+// was emailed (sending takes a few hundred milliseconds) and whether or not sending worked, so neither its
+// content nor its timing shows which addresses have a waiting avatar. now() and wait(ms) are the clock and
+// the pause (replaced in tests).
+async function handleResendActivation(req, res, { now = Date.now, wait = pause } = {}) {
   const { email } = req.body || {};
   if (typeof email !== 'string' || !email.includes('@') || email.length > 254) return res.status(400).json({ error: "Missing email" });
 
   const redisClient = await ensureRedis();
-  if (await limitRoute({ redis: redisClient, prefix: P, req, res, route: 'resendActivation', who: [email] })) return;
+  if (await limitRoute({ redis: redisClient, prefix: P, req, res, route: 'resendActivation', who: [email], now })) return;
 
-  const done = () => res.status(200).json({ success: true });
+  const started = now();
+  const done = async () => {
+    const left = CODE_ANSWER_MS - (now() - started);
+    if (left > 0) await wait(left);
+    return res.status(200).json({ success: true });
+  };
   const orderId = await orderIdForEmail({ redis: redisClient, prefix: P, email });
   if (!orderId) return done();
   const raw = await redisClient.get(`${P}order:${orderId}`);
@@ -249,30 +260,40 @@ async function handleResendActivation(req, res) {
   if (!order || order.status !== 'minted' || String(order.email || '').toLowerCase() !== email.toLowerCase().trim()) return done();
   if (!(await activationLinkForOrder({ redis: redisClient, prefix: P, order, testMode: TEST_MODE }))) return done();
 
-  await sendOrderConfirmation({
-    redis: redisClient, prefix: P, order, testMode: TEST_MODE,
-    send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
-  });
+  try {
+    await sendOrderConfirmation({
+      redis: redisClient, prefix: P, order, testMode: TEST_MODE,
+      send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
+    });
+  } catch (e) {
+    console.warn('[resend-activation] link not sent:', safeMessage(e));
+  }
   return done();
 }
 
-module.exports = async function handler(req, res) {
-  Object.entries(getCorsHeaders(req)).forEach(([k, v]) => res.setHeader(k, v));
-  if (req.method === "OPTIONS") return res.status(204).end();
+// deps.now() and deps.wait(ms): the clock and the pause for the resend-activation answer time.
+function createHandler(deps = {}) {
+  return async function handler(req, res) {
+    Object.entries(getCorsHeaders(req)).forEach(([k, v]) => res.setHeader(k, v));
+    if (req.method === "OPTIONS") return res.status(204).end();
 
-  // Vercel cron fires GET — use it to drain the email queue
-  if (req.method === "GET") return await handleProcessEmailQueue(req, res);
+    // Vercel cron fires GET — use it to drain the email queue
+    if (req.method === "GET") return await handleProcessEmailQueue(req, res);
 
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  try {
-    if (req.body?.action === 'activate') return await handleActivate(req, res);
-    if (req.body?.action === 'resend-activation') return await handleResendActivation(req, res);
-    if (req.body?.action === 'resend-confirmation') return await handleResendConfirmation(req, res);
-    if (req.body?.action === 'process-email-queue') return await handleProcessEmailQueue(req, res);
-    return res.status(400).json({ error: 'Unknown action' });
-  } catch (e) {
-    console.error('[sendEmail] error:', safeMessage(e));
-    return res.status(500).json({ error: 'Request failed' });
-  }
+    try {
+      if (req.body?.action === 'activate') return await handleActivate(req, res);
+      if (req.body?.action === 'resend-activation') return await handleResendActivation(req, res, deps);
+      if (req.body?.action === 'resend-confirmation') return await handleResendConfirmation(req, res);
+      if (req.body?.action === 'process-email-queue') return await handleProcessEmailQueue(req, res);
+      return res.status(400).json({ error: 'Unknown action' });
+    } catch (e) {
+      console.error('[sendEmail] error:', safeMessage(e));
+      return res.status(500).json({ error: 'Request failed' });
+    }
+  };
 }
+
+module.exports = createHandler();
+module.exports.createHandler = createHandler;

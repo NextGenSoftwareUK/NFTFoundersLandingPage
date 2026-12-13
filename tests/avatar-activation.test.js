@@ -6,6 +6,7 @@ const H = require('./helpers');
 const { makeWorld, setEnv } = require('./harness');
 
 const realFetch = global.fetch;
+const noPause = async () => {};
 test.afterEach(() => { global.fetch = realFetch; });
 
 const BUYER_EMAIL = 'buyer@example.com';
@@ -175,7 +176,7 @@ test('resend-activation changes no password and uses no platform login', async (
   await put(world, order());
   await send(world.handler('api/oasis.js'), { orderId: 'o1' });
   world.mails.length = 0;
-  const sendEmail = world.handler('api/sendEmail.js');
+  const sendEmail = world.handler('api/sendEmail.js').createHandler({ wait: noPause });
   const res = await send(sendEmail, { action: 'resend-activation', email: BUYER_EMAIL });
   assert.equal(res.code, 200);
   assert.deepEqual(world.oasisCalls, []);
@@ -187,7 +188,7 @@ test('resend-activation changes no password and uses no platform login', async (
 test('resend-activation sends only to the stored email, only for a minted order, and says nothing about other addresses', async () => {
   const world = setup();
   await put(world, order());
-  const sendEmail = world.handler('api/sendEmail.js');
+  const sendEmail = world.handler('api/sendEmail.js').createHandler({ wait: noPause });
   await send(world.handler('api/oasis.js'), { orderId: 'o1' });
   world.mails.length = 0;
   const other = await send(sendEmail, { action: 'resend-activation', email: 'someone-else@example.com' });
@@ -208,7 +209,7 @@ test('resend-activation is limited per email and per address', async () => {
   const world = setup();
   await put(world, order());
   await send(world.handler('api/oasis.js'), { orderId: 'o1' });
-  const sendEmail = world.handler('api/sendEmail.js');
+  const sendEmail = world.handler('api/sendEmail.js').createHandler({ wait: noPause });
   const codes = [];
   for (let i = 0; i < 5; i++) codes.push((await send(sendEmail, { action: 'resend-activation', email: BUYER_EMAIL }, { 'x-real-ip': `198.51.100.${i}` })).code);
   assert.deepEqual(codes, [200, 200, 200, 429, 429]);
@@ -223,7 +224,7 @@ test('redeeming the emailed key verifies the email, sets the password, and uses 
   await send(world.handler('api/oasis.js'), { orderId: 'o1' });
   const [[recordKey]] = activationRecords(world);
   const key = recordKey.split(':')[1];
-  const sendEmail = world.handler('api/sendEmail.js');
+  const sendEmail = world.handler('api/sendEmail.js').createHandler({ wait: noPause });
   const wrong = await send(sendEmail, { action: 'activate', email: 'victim@example.com', key, newPassword: 'a-new-password' });
   assert.equal(wrong.code, 403);
   assert.deepEqual(world.oasisCalls, []);
@@ -247,7 +248,7 @@ test('nothing logged holds an activation key, a password, a client secret or a f
     await send(world.handler('api/oasis.js'), { orderId: 'o1' });
     const [[recordKey]] = activationRecords(world);
     const key = recordKey.split(':')[1];
-    const sendEmail = world.handler('api/sendEmail.js');
+    const sendEmail = world.handler('api/sendEmail.js').createHandler({ wait: noPause });
     await send(sendEmail, { action: 'activate', email: BUYER_EMAIL, key, newPassword: 'a-new-password-xyz' });
     await send(sendEmail, { action: 'activate', email: BUYER_EMAIL, key: 'no-such-key', newPassword: 'a-new-password-xyz' });
     await send(sendEmail, { action: 'resend-activation', email: BUYER_EMAIL });
@@ -307,4 +308,45 @@ test('an older record without its order still needs its stored token', async () 
   const res = await send(world.handler('api/sendEmail.js'), { action: 'activate', email: BUYER_EMAIL, key: 'older-key', newPassword: 'a-new-password' });
   assert.equal(res.code, 500);
   assert.deepEqual(world.oasisCalls, []);
+});
+
+test('resend-activation answers after the same time whether or not it emails a link', async () => {
+  const world = setup();
+  await put(world, order());
+  await send(world.handler('api/oasis.js'), { orderId: 'o1' });
+  world.mails.length = 0;
+  let clock = 1_000_000;
+  const base = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).includes('api.resend.com')) clock += 400; // sending the email takes 400 ms
+    return base(url, init);
+  };
+  const sendEmail = world.handler('api/sendEmail.js').createHandler({ now: () => clock, wait: async (ms) => { clock += ms; } });
+  const took = [];
+  for (const email of [BUYER_EMAIL, 'nobody@example.com']) {
+    const start = clock;
+    assert.equal((await send(sendEmail, { action: 'resend-activation', email }, { 'x-real-ip': '198.51.100.20' })).code, 200);
+    took.push(clock - start);
+  }
+  assert.equal(buyerMails(world).length, 1);
+  assert.equal(took[1], took[0]);
+});
+
+test('resend-activation answers the same when the email cannot be sent now', async () => {
+  const world = setup();
+  await put(world, order());
+  await send(world.handler('api/oasis.js'), { orderId: 'o1' });
+  const base = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).includes('api.resend.com')) throw new Error('mail service unreachable');
+    return base(url, init);
+  };
+  const quietWarn = console.warn; const quietError = console.error;
+  console.warn = console.error = () => {};
+  try {
+    const sendEmail = world.handler('api/sendEmail.js').createHandler({ wait: async () => {} });
+    const res = await send(sendEmail, { action: 'resend-activation', email: BUYER_EMAIL });
+    assert.equal(res.code, 200);
+    assert.deepEqual(res.body, { success: true });
+  } finally { console.warn = quietWarn; console.error = quietError; }
 });
