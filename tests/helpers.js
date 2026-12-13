@@ -36,6 +36,16 @@ class FakeRedis {
   async zAdd(k, e) { const z = this.zs.get(k) || []; [].concat(e).forEach((m) => z.push({ value: m.value, score: m.score })); this.zs.set(k, z); return 1; }
   async zRemRangeByScore(k, min, max) { const z = this.zs.get(k) || []; const keep = z.filter((m) => m.score < min || m.score > max); this.zs.set(k, keep); return z.length - keep.length; }
   async zCard(k) { return (this.zs.get(k) || []).length; }
+  // ZREMRANGEBYRANK: removes the members ranked start..stop (lowest score first; negative ranks count from the end).
+  async zRemRangeByRank(k, start, stop) {
+    const z = [...(this.zs.get(k) || [])].sort((x, y) => x.score - y.score);
+    const a = Math.max(start < 0 ? z.length + start : start, 0);
+    const b = Math.min(stop < 0 ? z.length + stop : stop, z.length - 1);
+    if (a > b) { this.zs.set(k, z); return 0; }
+    this.zs.set(k, z.slice(0, a).concat(z.slice(b + 1)));
+    return b - a + 1;
+  }
+  async zRem(k, v) { const z = this.zs.get(k) || []; const keep = z.filter((m) => m.value !== v); this.zs.set(k, keep); return z.length - keep.length; }
   async zRangeWithScores(k, a, b) { return [...(this.zs.get(k) || [])].sort((x, y) => x.score - y.score).slice(a, b + 1); }
   async connect() {}
   on() {}
