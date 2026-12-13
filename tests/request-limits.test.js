@@ -143,3 +143,12 @@ test('a caller that keeps sending is still limited, and its window stays small',
   t += last.retryAfter * 1000;
   assert.equal((await slidingWindowHit(redis, 'rl:flood', { limit: 5, windowSeconds: 60, now: () => t })).allowed, true);
 });
+
+test('a caller past its address limit adds no further keys, whatever emails or wallets it names', async () => {
+  const { world, deps } = await setup();
+  const handler = world.handler('api/createPayment.js').createHandler(deps);
+  for (let i = 0; i < 200; i++) await send(handler, { tier: 'supporter', wallet: wallet(i % 40) + i, email: `flood${i}@example.com` });
+  const whoKeys = [...world.redis.zs.keys()].filter((k) => k.includes(':who:'));
+  // Ten requests pass the address limit, each naming one email and one wallet.
+  assert.ok(whoKeys.length <= 20, `${whoKeys.length} keys`);
+});
