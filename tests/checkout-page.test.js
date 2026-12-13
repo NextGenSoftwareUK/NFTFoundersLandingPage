@@ -275,7 +275,7 @@ async function runMint({ email, label }) {
     setOasisStatus() {},
     closeModal() {},
     showSuccess: async (kind, txHash, extra) => { shown.push(extra); },
-    fetch: async () => reply(200, { result: { result: { web3NFTs: [{ mintTransactionHash: 'MintTx' + '9'.repeat(40) }] } } })
+    fetch: async () => reply(200, { success: true, mintTx: 'MintTx' + '9'.repeat(40) })
   };
   vm.createContext(ctx);
   vm.runInContext(pageFunction('escapeHtml') + pageFunction('mint'), ctx, { filename: 'index.html' });
