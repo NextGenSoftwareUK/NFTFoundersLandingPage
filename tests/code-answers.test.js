@@ -78,3 +78,24 @@ test('the code route answers an address with nothing to claim only after the ans
   assert.equal(res.code, 202);
   assert.ok(Date.now() - start >= CODE_ANSWER_MS - 50, `answered after ${Date.now() - start} ms`);
 });
+
+test('a SOL order that fails for want of a SOL price keeps the discount code for the next attempt', async () => {
+  setEnv();
+  const world = makeWorld();
+  global.fetch = world.fetch;
+  await world.redis.set(`waitlist:meta:${QUALIFIES}`, JSON.stringify({ supporterPrice: 100 }));
+  const route = world.handler('api/gift-order.js').createHandler({ wait: noPause });
+  assert.equal((await call(route, { kind: 'discount', tier: 'supporter', email: QUALIFIES })).code, 202);
+  const code = /\b(\d{8})\b/.exec(JSON.stringify(world.mails[world.mails.length - 1].body))[1];
+
+  const { createSolOrder } = require(path.join(ROOT, 'lib', 'orders.js'));
+  let n = 0;
+  const order = (price) => createSolOrder({
+    redis: world.redis, prefix: '', treasury: H.TREASURY, uuid: () => `sol-${++n}`, getSolPriceUSD: async () => price,
+    body: { wallet: H.BUYER, tier: 'supporter', email: QUALIFIES, code }
+  });
+  assert.equal((await order(null)).status, 500); // the price feed is down
+  const retry = await order(100);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.priceUSD, 100);
+});
