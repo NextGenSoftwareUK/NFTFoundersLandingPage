@@ -3822,6 +3822,8 @@ function updateGiftUI(overridePrice) {
   const t            = TIERS[currentTier];
 
   if (overridePrice === null || overridePrice === undefined) {
+    // No discount applies: the gift offer, which an accepted discount hides, is shown again.
+    if (bannerEl)     bannerEl.style.display = 'block';
     if (noteEl)       noteEl.style.display = 'none';
     if (cardEl)       cardEl.style.display = '';
     if (priceEl && t) { priceEl.textContent = t.fiatDisplay; priceEl.style.color = t.fiatColor || 'var(--gold)'; }
