@@ -126,7 +126,8 @@ test('a minted order cannot mint again', async () => {
   const body = { orderId: 'o1', payload: { MetaData: { orderId: 'o1' } } };
   await call(oasis, body);
   const again = await call(oasis, body);
-  assert.ok(again.code >= 400);
+  assert.equal(again.code, 200);
+  assert.equal(again.body.alreadyMinted, true);
   assert.equal(world.mints.length, 1);
 });
 
