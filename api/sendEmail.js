@@ -1,5 +1,5 @@
 const crypto = require("crypto");
-const { buildConfirmationEmail } = require("../lib/confirmationEmail");
+const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
 
 // Constant-time comparison of a supplied secret with the configured one; false when either is missing.
@@ -126,9 +126,10 @@ async function handleResendConfirmation(req, res) {
 
   if (!order.email) return res.status(400).json({ error: 'Order has no email address' });
 
-  const earlyBird = !!(await redisClient.sIsMember(`${P}waitlist:emails`, order.email.toLowerCase().trim()));
-  const mail = buildConfirmationEmail({ order, earlyBird, testMode: TEST_MODE });
-  await resendWithRetry({ from: process.env.EMAIL_FROM, to: order.email, subject: mail.subject, html: mail.html });
+  await sendOrderConfirmation({
+    redis: redisClient, prefix: P, order, testMode: TEST_MODE,
+    send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
+  });
   return res.status(200).json({ success: true });
 }
 

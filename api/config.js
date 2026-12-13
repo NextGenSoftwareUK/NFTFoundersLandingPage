@@ -1,6 +1,7 @@
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
 const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
+const { sendOrderConfirmation } = require('../lib/confirmationEmail');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -65,6 +66,15 @@ module.exports = async function handler(req, res) {
         return res.status(400).json({ error: 'mintTx must be a transaction signature' });
       }
       const out = await markOrderMinted({ redis, prefix: P, orderId, mintTx: mintTx || null });
+      if (out.status === 200) {
+        // The buyer gets the same confirmation as after a public mint; the admin page reports a failed send.
+        try {
+          out.body.confirmation = (await sendOrderConfirmation({ redis, prefix: P, order: out.order, testMode: TEST_MODE })) ? 'sent' : 'no-email';
+        } catch (e) {
+          console.warn('[config] confirmation email not sent:', orderId, e.message);
+          out.body.confirmation = 'failed';
+        }
+      }
       return res.status(out.status).json(out.body);
     }
 

@@ -5,7 +5,7 @@ const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
-const { buildConfirmationEmail } = require("../lib/confirmationEmail");
+const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -301,13 +301,13 @@ async function handler(req, res) {
             } catch (e) { console.warn('[oasis] owner notification error (non-fatal):', e.message); }
           }
 
-          // Confirmation goes only to the email stored on the order, from the fixed template.
-          if (order.email) {
-            try {
-              const mail = buildConfirmationEmail({ order, earlyBird: state.isEarlyBird, testMode });
-              await resendWithRetry({ from: process.env.EMAIL_FROM, to: order.email, subject: mail.subject, html: mail.html });
-            } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', e.message); }
-          }
+          // Confirmation goes only to the email stored on the order, from the fixed template (also used by mark-minted).
+          try {
+            await sendOrderConfirmation({
+              redis, prefix: P, order, testMode, earlyBird: state.isEarlyBird,
+              send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
+            });
+          } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', e.message); }
 
           return {
             earlyBird: state.isEarlyBird,

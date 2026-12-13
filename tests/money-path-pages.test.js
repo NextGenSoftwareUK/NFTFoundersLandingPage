@@ -298,6 +298,19 @@ test('admin: a retry refused for the wait tells the admin until when', async () 
   assert.ok(w.alerts[0].includes(new Date(retryAfter).toLocaleString()), w.alerts[0]);
 });
 
+test('admin: mark-minted tells the admin when the buyer confirmation could not be sent', async () => {
+  const answer = (confirmation) => loadAdmin({
+    respond: (url, body) => (body && body.action === 'mark-minted' ? reply(200, { success: true, confirmation }) : reply(500, {}))
+  });
+  const failed = answer('failed');
+  await failed.ctx.markMinted('u1');
+  assert.equal(failed.w.alerts.length, 1, JSON.stringify(failed.w.alerts));
+  assert.match(failed.w.alerts[0], /confirmation email/);
+  const sent = answer('sent');
+  await sent.ctx.markMinted('u1');
+  assert.equal(sent.w.alerts.length, 0, JSON.stringify(sent.w.alerts));
+});
+
 test('admin: mark-minted refused for the wait tells the admin until when', async () => {
   const retryAfter = Date.UTC(2026, 0, 1, 12, 15, 0);
   const { ctx, w } = loadAdmin({
