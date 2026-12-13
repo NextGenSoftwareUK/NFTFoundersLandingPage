@@ -158,12 +158,15 @@ async function claim(giftHandler, world, body) {
   return res;
 }
 
+// Code requests are answered after a fixed pause (lib/emailCode.js); the tests skip the wait.
+const noPause = async () => {};
+
 async function giftSetup(meta) {
   setEnv();
   const world = makeWorld();
   global.fetch = world.fetch;
   if (meta) await setOverride(world, meta);
-  return { world, gift: world.handler('api/gift-order.js') };
+  return { world, gift: world.handler('api/gift-order.js').createHandler({ wait: noPause }) };
 }
 
 const giftBody = { email: BUYER_EMAIL, tier: 'genesis', wallet: H.BUYER, name: 'Friend' };

@@ -10,7 +10,9 @@ function createHandler(deps = {}) {
     if (req.method !== 'POST') return res.status(405).end();
     try {
       const redis = await (deps.getRedis || getRedis)();
-      const out = await claimGift({ redis, prefix: keyPrefix(env), body: req.body, sendMail: deps.sendMail || sendMail });
+      const out = await claimGift({
+        redis, prefix: keyPrefix(env), body: req.body, sendMail: deps.sendMail || sendMail, now: deps.now, wait: deps.wait
+      });
       return res.status(out.status).json(out.body);
     } catch (e) {
       console.error('[gift-order]', e.message);
