@@ -735,7 +735,7 @@ test('the SOL price cache and the waitlist sign-up reconnect after the connectio
   global.fetch = world.fetch;
   await world.redis.set('sol:price:usd', '150');
   const solPrice = world.handler('lib/solPrice.js');
-  const notify = world.handler('api/notify.js');
+  const notify = world.handler('api/notify.js').createHandler({ wait: async () => {} });
 
   const signUp = async (email) => {
     assert.equal((await call(notify, { email, tier: 'core' })).code, 202);
@@ -753,7 +753,7 @@ test('the owner notice shows the sign-up address and tier as text', async () => 
   setEnv();
   process.env.OWNER_NOTIFICATION_EMAIL = 'owner@example.com';
   global.fetch = world.fetch;
-  const notify = world.handler('api/notify.js');
+  const notify = world.handler('api/notify.js').createHandler({ wait: async () => {} });
   const email = 'o\'neil@example.com';
   assert.equal((await call(notify, { email, tier: '<b>x</b>' })).code, 202);
   const res = await call(notify, { email, tier: '<b>x</b>', code: lastCode(world) });

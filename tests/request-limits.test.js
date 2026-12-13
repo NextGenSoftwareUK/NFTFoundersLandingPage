@@ -106,7 +106,7 @@ test('verify-card-payment and verify-sol-payment answer 429 past their limits', 
 
 test('gift-order answers 429 past its limit', async () => {
   const { world } = await setup();
-  const handler = world.handler('api/gift-order.js');
+  const handler = world.handler('api/gift-order.js').createHandler({ wait: async () => {} });
   const codes = [];
   for (let i = 0; i < 23; i++) codes.push((await send(handler, { kind: 'discount', tier: 'supporter', email: `g${i}@example.com` })).code);
   assert.ok(codes.slice(0, 20).every((c) => c !== 429));
