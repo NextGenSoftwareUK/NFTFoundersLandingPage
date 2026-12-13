@@ -106,6 +106,42 @@ test('the payment check still answers paid for an order whose mint outcome is un
   assert.equal(cardAgain.body.success, true);
 });
 
+test('a mint call for an order already minted answers alreadyMinted with its transactions and mints nothing', async () => {
+  const { world, oasis } = await setup(paidOrder({
+    status: 'minted', used: true, mintTx: 'MINTTX', sendTx: 'SENDTX',
+    avatarActivationUrl: 'https://example.com/activate', avatarActivationKey: 'key-1'
+  }));
+  const res = await call(oasis, { orderId: 'o1' });
+  assert.equal(res.code, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body, { success: true, alreadyMinted: true, mintTx: 'MINTTX', sendTx: 'SENDTX' });
+  assert.equal(world.mints.length, 0);
+});
+
+test('the payment check answers paid for an order already minted with that payment', async () => {
+  const sol = await setup(H.solOrder());
+  const verifySol = sol.world.handler('api/verify-sol-payment.js')
+    .createHandler({ getRedis: async () => sol.world.redis, verify: async () => ({ ok: true }), env: {} });
+  const solCheck = { signature: 's1', orderId: 'o1' };
+  assert.equal((await call(verifySol, solCheck)).code, 200);
+  assert.equal((await call(sol.oasis, { orderId: 'o1' })).code, 200);
+  assert.equal((await readOrder(sol.world)).status, 'minted');
+  const solAgain = await call(verifySol, solCheck);
+  assert.equal(solAgain.code, 200, JSON.stringify(solAgain.body));
+  assert.equal(solAgain.body.alreadyPaid, true);
+  assert.equal((await call(verifySol, { signature: 's2', orderId: 'o1' })).code, 409);
+
+  const card = await setup(H.cardOrder());
+  const stripe = { paymentIntents: { retrieve: async () => H.intent() } };
+  const verifyCard = card.world.handler('api/verify-card-payment.js')
+    .createHandler({ getRedis: async () => card.world.redis, createStripe: () => stripe, env: { STRIPE_SECRET_KEY_LIVE: 'sk_fake' } });
+  const cardCheck = { paymentIntentId: 'pi_1', orderId: 'c1' };
+  assert.equal((await call(verifyCard, cardCheck)).code, 200);
+  assert.equal((await call(card.oasis, { orderId: 'c1' })).code, 200);
+  const cardAgain = await call(verifyCard, cardCheck);
+  assert.equal(cardAgain.code, 200, JSON.stringify(cardAgain.body));
+  assert.equal(cardAgain.body.alreadyPaid, true);
+});
+
 test('a clear refusal (4xx) releases the place and the order can be retried', async () => {
   const { world, oasis } = await setup(paidOrder(), makeWorld({ failMints: 1, failStatus: 400 }));
   const first = await call(oasis, { orderId: 'o1' });

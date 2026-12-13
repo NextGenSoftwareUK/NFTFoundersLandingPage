@@ -81,6 +81,15 @@ test('a finished mint is a success and a refused mint is a failure', async () =>
   assert.equal(await refused.ctx.mint('o1', 'sig', 'wallet', 'a@example.com'), false);
 });
 
+test('an order that is already minted is a success that shows its stored transaction', async () => {
+  const tx = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const done = openMintPage(reply(200, { success: true, alreadyMinted: true, mintTx: tx, sendTx: null }));
+  assert.equal(await done.ctx.mint('o1', 'sig', 'wallet', 'a@example.com'), true);
+  assert.equal(done.w.successes.length, 1);
+  assert.equal(done.w.successes[0][1], tx);
+  assert.match(done.w.successes[0][2].txLine, /abcdefghijklmnopqrstuvwx/);
+});
+
 // ---------------------------------------------------------------------------
 // A buyer with a discount requests and enters the emailed code before paying
 // ---------------------------------------------------------------------------
