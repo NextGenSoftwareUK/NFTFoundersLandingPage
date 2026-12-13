@@ -74,7 +74,7 @@ test('a mint whose outcome is unknown tells the buyer it is being confirmed, and
 });
 
 test('a finished mint is a success and a refused mint is a failure', async () => {
-  const done = openMintPage(reply(200, { success: true, result: { result: { web3NFTs: [{ mintTransactionHash: 'abcdefghijklmnopqrstuvwxyz0123456789' }] } } }));
+  const done = openMintPage(reply(200, { success: true, mintTx: 'abcdefghijklmnopqrstuvwxyz0123456789' }));
   assert.equal(await done.ctx.mint('o1', 'sig', 'wallet', 'a@example.com'), true);
   assert.equal(done.w.successes.length, 1);
   const refused = openMintPage(reply(403, { error: 'Payment required' }));

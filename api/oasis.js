@@ -5,7 +5,9 @@ const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
+const { safeMessage } = require("../lib/mask");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
+const { storeActivation, activationKeyForOrder } = require("../lib/activation");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -19,8 +21,7 @@ async function resendWithRetry(payload, maxAttempts = 3) {
       body: JSON.stringify(payload)
     });
     if (res.ok) return res;
-    const body = await res.text();
-    lastErr = `Resend error (${res.status}): ${body}`;
+    lastErr = `Resend error (${res.status})`;
     console.warn(`[oasis] Resend attempt ${attempt} failed: ${lastErr}`);
     if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
   }
@@ -34,7 +35,6 @@ let _oasisClient = null;
 function getOasisClient() {
   if (!_oasisClient) {
     const baseUrl = TEST_MODE ? process.env.OASIS_API_URL_TEST : process.env.OASIS_API_URL_LIVE;
-    console.log('[oasis] OASIS_API_URL:', baseUrl, '| TEST_MODE:', TEST_MODE);
     _oasisClient = new OASISClient({ baseUrl });
   }
   return _oasisClient;
@@ -43,18 +43,11 @@ function getOasisClient() {
 async function ensurePlatformAuth(oasis) {
   const username = TEST_MODE ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE;
   const password = TEST_MODE ? process.env.OASIS_AVATAR_PASSWORD_TEST : process.env.OASIS_AVATAR_PASSWORD_LIVE;
-  console.log('[oasis] authenticating platform user:', username);
   const res = await oasis.auth.login({ username, password });
   if (res.isError || !res.session?.jwtToken) {
     throw new Error(`OASIS auth failed: ${res.message || 'no JWT token returned'}`);
   }
-  console.log('[oasis] platform auth ok, avatarId:', res.session.avatarId);
 }
-
-const ACTIVATION_PORTAL_URL = TEST_MODE
-  ? "https://dev.oportal.oasisomniverse.one/activate.html"
-  : "https://oportal.oasisomniverse.one/activate.html";
-const ACTIVATION_TTL_SECONDS = 60 * 60 * 24 * 30;
 
 function randomString(length = 24) {
   return crypto.randomBytes(length).toString("hex").slice(0, length);
@@ -125,28 +118,9 @@ async function registerBuyerAvatar(oasis, { email, username, password }) {
     avatar?.verificationToken ||
     null;
 
-  return { avatar, verificationToken, password };
+  return { avatar, verificationToken };
 }
 
-async function verifyAvatarEmail(oasis, token) {
-  // Correct per API spec: GET /api/avatar/verify-email?token={token}
-  const res = await oasis.avatar.verifyEmail({ token });
-  if (res.isError) throw new Error(`Email verification failed: ${res.message}`);
-  return res;
-}
-
-async function storeActivationRecord({ redis, email, username, activationKey, avatarId, verificationToken, tempPassword, testMode }) {
-  const record = { email, username, activationKey, avatarId, verificationToken, tempPassword, testMode, createdAt: Date.now() };
-  await redis.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
-  return record;
-}
-
-function buildActivationUrl({ email, activationKey }) {
-  const url = new URL(ACTIVATION_PORTAL_URL);
-  url.searchParams.set("email", email);
-  url.searchParams.set("key", activationKey);
-  return url.toString();
-}
 
 function ownerNotice({ order, tier, isEarlyBird, testMode }) {
   const label = escapeHtml((TIERS[tier] || {}).label || tier || 'Unknown');
@@ -184,7 +158,7 @@ async function handler(req, res) {
     const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
     const oasis = getOasisClient();
 
-    const state = { avatarProvision: { createdNewAvatar: false, avatarId: null, activationUrl: null, activationKey: null, warning: null }, isEarlyBird: false, buyer: {} };
+    const state = { avatarProvision: { warning: null }, isEarlyBird: false, buyer: {} };
 
     const out = await mintPaidOrder({
       redis, prefix: P, orderId, retryUnknown,
@@ -199,28 +173,27 @@ async function handler(req, res) {
           state.recipientEmail = recipientEmail;
           let buyerAvatar = null;
           let createdNewAvatar = false;
-          let tempPassword = null;
-          let verificationToken = null;
+          let registration = null;
 
+          // The avatar is made for the email stored on the paid order, and nothing else. Its email stays
+          // unverified here: the buyer proves it by redeeming the emailed activation link.
           if (recipientEmail) {
             try {
               buyerAvatar = await lookupAvatarByEmail(oasis, recipientEmail);
-              if (!buyerAvatar) {
+              if (buyerAvatar) {
+                // An earlier attempt for this order may have registered it; its link is already saved.
+                createdNewAvatar = !!(await activationKeyForOrder(redis, P, order.orderId));
+              } else {
                 createdNewAvatar = true;
                 const baseUsername = usernameFromEmail(recipientEmail);
                 for (let attempt = 0; attempt < 3; attempt++) {
+                  // The password exists only for this call; the buyer chooses their own when activating.
                   const password = randomPassword(20);
                   const username = attempt === 0 ? baseUsername : `${baseUsername}-${attempt + 1}`;
                   try {
                     const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
                     buyerAvatar = reg.avatar;
-                    tempPassword = reg.password;
-                    verificationToken = reg.verificationToken;
-                    if (verificationToken) {
-                      try { await verifyAvatarEmail(oasis, verificationToken); } catch (verifyErr) {
-                        console.log('[oasis] email verify failed (non-fatal):', verifyErr.message);
-                      }
-                    }
+                    registration = { username, verificationToken: reg.verificationToken };
                     break;
                   } catch (regErr) {
                     if (regErr.alreadyExists) break;
@@ -229,13 +202,23 @@ async function handler(req, res) {
                 }
               }
             } catch (avatarErr) {
-              console.log('[oasis] avatar resolution failed (non-fatal):', avatarErr?.message || avatarErr);
+              console.warn('[oasis] avatar resolution failed (non-fatal):', safeMessage(avatarErr));
               state.avatarProvision.warning = `Avatar resolution failed: ${avatarErr?.message || avatarErr}`;
             }
           }
 
           const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
-          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken };
+          // The activation record is saved as soon as the avatar exists, before the mint is tried, so that
+          // whichever attempt mints the order can send the buyer the link. A failure here stops the attempt
+          // (nothing is minted yet) instead of leaving an avatar nobody can activate.
+          if (registration && buyerAvatarId) {
+            await storeActivation({
+              redis, prefix: P, orderId: order.orderId, email: recipientEmail,
+              username: registration.username, avatarId: buyerAvatarId,
+              verificationToken: registration.verificationToken, testMode
+            });
+          }
+          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
           payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
           payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
           payload.Price = order.priceSOL || 0;
@@ -257,7 +240,7 @@ async function handler(req, res) {
             failure.refused = isClearRefusal(mintRes.statusCode);
             throw failure;
           }
-          return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null, raw: mintRes.raw };
+          return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null };
         },
 
         orderFields: () => {
@@ -271,26 +254,7 @@ async function handler(req, res) {
         },
 
         afterMint: async (order) => {
-          const { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken } = state.buyer;
-          const ap = state.avatarProvision;
-          if (buyerAvatarId) {
-            ap.avatarId = buyerAvatarId;
-            ap.createdNewAvatar = createdNewAvatar;
-            if (createdNewAvatar && buyerAvatar) {
-              const activationKey = crypto.randomUUID();
-              const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
-              await storeActivationRecord({
-                redis, email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
-                avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
-              });
-              ap.activationKey = activationKey;
-              ap.activationUrl = activationUrl;
-              order.avatarActivationKey = activationKey;
-              order.avatarActivationUrl = activationUrl;
-              await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order));
-            }
-          }
-
+          const { buyerAvatarId, createdNewAvatar } = state.buyer;
           const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
           if (notifyTo.length) {
             try {
@@ -300,33 +264,28 @@ async function handler(req, res) {
                 subject: `🌌 New Founder Mint — ${(TIERS[order.tier] || {}).label || order.tier} (${order.email || 'no email'})`,
                 html: ownerNotice({ order, tier: order.tier, isEarlyBird: state.isEarlyBird, testMode })
               });
-            } catch (e) { console.warn('[oasis] owner notification error (non-fatal):', e.message); }
+            } catch (e) { console.warn('[oasis] owner notification error (non-fatal):', safeMessage(e)); }
           }
 
           // Confirmation goes only to the email stored on the order, from the fixed template (also used by mark-minted).
+          // It carries the avatar activation link when an attempt for this order registered a new avatar.
           try {
             await sendOrderConfirmation({
               redis, prefix: P, order, testMode, earlyBird: state.isEarlyBird,
               send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
             });
-          } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', e.message); }
+          } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', safeMessage(e)); }
 
-          return {
-            earlyBird: state.isEarlyBird,
-            avatarCreated: ap.createdNewAvatar,
-            avatarId: ap.avatarId,
-            activationUrl: ap.activationUrl,
-            activationKey: ap.activationKey,
-            avatarProvisionWarning: ap.warning
-          };
+          // The answer carries no activation key or link: the buyer gets them by email only.
+          return { earlyBird: state.isEarlyBird, avatarCreated: !!(buyerAvatarId && createdNewAvatar) };
         }
       }
     });
 
     return res.status(out.status).json(out.body);
   } catch (e) {
-    console.error('OASIS handler error:', e);
-    return res.status(500).json({ error: e.message || 'Unknown error' });
+    console.error('[oasis] handler error:', safeMessage(e));
+    return res.status(500).json({ error: 'Mint request failed' });
   }
 }
 
