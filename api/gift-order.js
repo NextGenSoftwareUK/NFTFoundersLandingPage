@@ -13,7 +13,7 @@ function createHandler(deps = {}) {
     try {
       const redis = await (deps.getRedis || getRedis)();
       const body = req.body || {};
-      if (await limitRoute({ redis, prefix: keyPrefix(env), req, res, route: 'giftOrder', who: [typeof body.email === 'string' ? body.email : null, body.wallet], now: deps.now })) return;
+      if (await limitRoute({ redis, prefix: keyPrefix(env), req, res, route: 'giftOrder', who: [typeof body.email === 'string' ? body.email : null], now: deps.now })) return;
       const out = await claimGift({
         redis, prefix: keyPrefix(env), body: req.body, sendMail: deps.sendMail || sendMail, now: deps.now, wait: deps.wait
       });
