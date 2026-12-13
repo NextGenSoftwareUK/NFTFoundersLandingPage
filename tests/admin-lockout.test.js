@@ -87,3 +87,19 @@ test('an unset admin password refuses every request', async () => {
   assert.equal((await send(config, { password: '' })).code, 500);
   assert.equal((await send(config, { password: undefined })).code, 500);
 });
+
+test('a burst of parallel wrong attempts from one address is judged at most ten times', async () => {
+  const { config } = setup();
+  const burst = await Promise.all(Array.from({ length: 30 }, (_, i) => send(config, { password: `wrong-${i}` })));
+  const judged = burst.filter((r) => r.code === 401).length;
+  assert.ok(judged <= 10, `${judged} guesses were checked`);
+  assert.ok(burst.every((r) => r.code === 401 || r.code === 429));
+  assert.equal((await send(config, { password: PASSWORD })).code, 429);
+});
+
+test('right passwords are not counted as failures', async () => {
+  const { config } = setup();
+  for (let i = 0; i < 25; i++) assert.equal((await send(config, { password: PASSWORD })).code, 200);
+  for (let i = 0; i < 9; i++) await send(config, { password: `wrong-${i}` });
+  assert.equal((await send(config, { password: PASSWORD })).code, 200);
+});
