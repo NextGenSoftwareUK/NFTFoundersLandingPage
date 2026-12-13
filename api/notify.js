@@ -5,6 +5,7 @@ const { limitRoute } = require('../lib/rateLimit');
 const { EMAIL } = require('../lib/orders');
 const { sendMail } = require('../lib/mailer');
 const { keyPrefix } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 
 const TIER_LABELS = { genesis: '⚡ Genesis NFT', core: '🔵 Core NFT', supporter: '🟢 Supporter NFT' };
 // One code slot for the list, whatever tier the visitor was looking at.
@@ -67,12 +68,12 @@ function createHandler(deps = {}) {
         `
           });
         } catch (e) {
-          console.warn('[notify] owner notice not sent:', e.message);
+          console.warn('[notify] owner notice not sent:', safeMessage(e));
         }
       }
       return res.status(200).json({ success: true });
     } catch (e) {
-      console.error('[notify]', e.message);
+      console.error('[notify]', safeMessage(e));
       return res.status(500).json({ error: 'Failed to register' });
     }
   };

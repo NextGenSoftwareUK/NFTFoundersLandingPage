@@ -1,5 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, stripeSecretKey } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 const { verifyCardPayment } = require('../lib/payments');
 const { limitRoute } = require('../lib/rateLimit');
 
@@ -18,7 +19,7 @@ function createHandler(deps = {}) {
       const out = await verifyCardPayment({ redis, stripe, prefix: keyPrefix(env), paymentIntentId, orderId });
       return res.status(out.status).json(out.body);
     } catch (e) {
-      console.error('[verify-card-payment]', e.message);
+      console.error('[verify-card-payment]', safeMessage(e));
       return res.status(500).json({ success: false, error: 'Verification failed' });
     }
   };

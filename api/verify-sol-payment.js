@@ -1,5 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, solanaCluster } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 const { verifySolOrderPayment } = require('../lib/payments');
 const { limitRoute } = require('../lib/rateLimit');
 
@@ -20,7 +21,7 @@ function createHandler(deps = {}) {
       });
       return res.status(out.status).json(out.body);
     } catch (e) {
-      console.error('[verify-sol-payment]', e.message);
+      console.error('[verify-sol-payment]', safeMessage(e));
       return res.status(500).json({ success: false, error: 'Verification failed' });
     }
   };

@@ -1,5 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, stripeSecretKey, stripeWebhookSecret } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 const { settleCardPayment } = require('../lib/payments');
 
 // Reads the body through the 'data' and 'end' events. The Vercel Node runtime reads the request
@@ -48,7 +49,7 @@ function createHandler(deps = {}) {
       if (out.status >= 400) console.warn('[stripe-webhook] not settled:', paymentIntent.id, out.body.error);
       return res.status(200).json({ received: true, settled: out.body.success === true });
     } catch (e) {
-      console.error('[stripe-webhook]', e.message);
+      console.error('[stripe-webhook]', safeMessage(e));
       return res.status(500).json({ error: 'Processing failed' });
     }
   }
