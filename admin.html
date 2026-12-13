@@ -798,8 +798,13 @@ async function removeWaitlistEmail(email) {
   } catch(e) { alert('Error: ' + e.message); }
 }
 
-// A refused order action. When a mint may still be running at OASIS, the server says until when.
-function orderActionError(data, fallback) {
+// A refused order action. When a mint may still be running at OASIS, the server says until when (a time).
+// A 429 is the admin password lock instead, and its retryAfter is a number of seconds.
+function orderActionError(data, fallback, status) {
+  if (status === 429) {
+    const minutes = Math.max(1, Math.ceil((Number(data && data.retryAfter) || 0) / 60));
+    return new Error(`Too many failed attempts: the admin check is locked. Try again in about ${minutes} minutes.`);
+  }
   if (data && Number(data.retryAfter) > 0) {
     return new Error(`Wait until ${new Date(Number(data.retryAfter)).toLocaleString()}: OASIS may still finish the last mint request until then. Check the wallet on chain, then decide.`);
   }
@@ -819,7 +824,7 @@ async function deleteOrder(orderId, place) {
     const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: sessionPw, action: 'delete-order', orderId, place }) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw orderActionError(data, 'Delete failed');
+    if (!res.ok) throw orderActionError(data, 'Delete failed', res.status);
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
 }
@@ -832,7 +837,7 @@ async function markMinted(orderId) {
     const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: sessionPw, action: 'mark-minted', orderId, mintTx: tx.trim() || null }) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw orderActionError(data, 'Mark minted failed');
+    if (!res.ok) throw orderActionError(data, 'Mark minted failed', res.status);
     if (data.confirmation === 'failed') {
       alert(`Order ${orderId} is closed as minted, but the confirmation email to the buyer could not be sent. Send it again with the resend-confirmation action (docs/email-resilience.md).`);
     }
@@ -848,7 +853,7 @@ async function retryMint(orderId) {
       body: JSON.stringify({ password: sessionPw, action: 'retry-mint', orderId }) });
     const data = await res.json().catch(() => ({}));
     if (res.status === 202) alert('The result is still unknown. Check the wallet on chain, then mark it minted or retry again.');
-    else if (!res.ok) throw orderActionError(data, 'Retry failed');
+    else if (!res.ok) throw orderActionError(data, 'Retry failed', res.status);
     await loadData();
   } catch(e) { alert('Error: ' + e.message); await loadData(); }
 }

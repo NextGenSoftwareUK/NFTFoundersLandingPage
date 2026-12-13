@@ -322,3 +322,20 @@ test('admin: mark-minted refused for the wait tells the admin until when', async
   assert.equal(w.alerts.length, 1, JSON.stringify(w.alerts));
   assert.ok(w.alerts[0].includes(`Wait until ${new Date(retryAfter).toLocaleString()}`), w.alerts[0]);
 });
+
+test('admin: a locked admin check is reported as a lock, not as a mint still running', async () => {
+  const locked = () => reply(429, { error: 'Too many failed attempts. Try again later.', retryAfter: 900 });
+  const retry = loadAdmin({ respond: locked });
+  await retry.ctx.retryMint('u1');
+  const mark = loadAdmin({ respond: locked });
+  await mark.ctx.markMinted('u1');
+  const del = loadAdmin({ respond: locked });
+  await del.ctx.deleteOrder('p1');
+  const alerts = [...retry.w.alerts, ...mark.w.alerts, ...del.w.alerts];
+  assert.equal(alerts.length, 3, JSON.stringify(alerts));
+  for (const a of alerts) {
+    assert.doesNotMatch(a, /Wait until|OASIS may still/, a);
+    assert.match(a, /Too many failed attempts/, a);
+    assert.match(a, /15 minutes/, a);
+  }
+});
