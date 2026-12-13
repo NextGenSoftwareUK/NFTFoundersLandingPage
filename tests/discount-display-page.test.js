@@ -15,7 +15,15 @@ function pageFunction(name) {
   return PAGE.slice(m.index, PAGE.indexOf('\n}\n', m.index) + 2);
 }
 
-const makeElement = () => ({ textContent: '', innerText: '', innerHTML: '', value: '', disabled: false, style: {}, dataset: {} });
+// innerText and textContent are one value here, as they are for these plain text elements in a browser.
+function makeElement() {
+  let text = '';
+  return {
+    get textContent() { return text; }, set textContent(v) { text = String(v); },
+    get innerText() { return text; }, set innerText(v) { text = String(v); },
+    innerHTML: '', value: '', disabled: false, style: {}, dataset: {}
+  };
+}
 
 const TIERS = {
   supporter: { fiatDisplay: '$149 USD', fiatColor: 'var(--supporter)' },
@@ -72,4 +80,16 @@ test('the SOL price refresh shows its amount through showSolPrice', () => {
   const body = PAGE.slice(start, PAGE.indexOf('\n  };\n', start));
   assert.match(body, /showSolPrice\(/);
   assert.doesNotMatch(body, /fiatDisplay/);
+});
+
+test('dropping an accepted discount shows the list SOL amount again at once', () => {
+  const { ctx, el } = openPricePage(['updateGiftUI', 'showSolPrice']);
+  ctx.giftOverridePrice = 100;
+  ctx.showSolPrice(200);
+  ctx.updateGiftUI(100);
+  assert.equal(el('nftSolPrice').textContent, '0.5000 SOL');
+  ctx.giftOverridePrice = null;
+  ctx.updateGiftUI(null);
+  assert.equal(el('nftSolPrice').textContent, '0.7450 SOL');
+  assert.notEqual(el('nftSolPrice').style.color, '#ffb300'); // not marked as a special price
 });
