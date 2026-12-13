@@ -6,7 +6,7 @@ export default async function handler(req, res) {
     res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
     res.status(200).json({ price });
   } catch (err) {
-    console.error("sol-price error:", err);
-    res.status(500).json({ error: err.message });
+    console.error("sol-price error:", err && err.message);
+    res.status(500).json({ error: 'Price unavailable' });
   }
 }

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 const { createSolOrder } = require('../lib/orders');
 const { limitRoute } = require('../lib/rateLimit');
 
@@ -25,7 +26,7 @@ function createHandler(deps = {}) {
       });
       return res.status(out.status).json(out.body);
     } catch (err) {
-      console.error('[create-sol-order]', err.message);
+      console.error('[create-sol-order]', safeMessage(err));
       return res.status(500).json({ error: 'Server error' });
     }
   };

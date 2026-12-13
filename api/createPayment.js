@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, stripeSecretKey } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 const { createCardOrder } = require('../lib/orders');
 const { limitRoute } = require('../lib/rateLimit');
 
@@ -23,7 +24,7 @@ function createHandler(deps = {}) {
       });
       return res.status(out.status).json(out.body);
     } catch (err) {
-      console.error('[createPayment]', err.message);
+      console.error('[createPayment]', safeMessage(err));
       return res.status(500).json({ success: false, error: 'Server error' });
     }
   };

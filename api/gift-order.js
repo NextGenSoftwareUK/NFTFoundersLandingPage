@@ -1,5 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix } = require('../lib/serverConfig');
+const { safeMessage } = require('../lib/mask');
 const { claimGift } = require('../lib/gift');
 const { sendMail } = require('../lib/mailer');
 const { limitRoute } = require('../lib/rateLimit');
@@ -18,7 +19,7 @@ function createHandler(deps = {}) {
       });
       return res.status(out.status).json(out.body);
     } catch (e) {
-      console.error('[gift-order]', e.message);
+      console.error('[gift-order]', safeMessage(e));
       return res.status(500).json({ error: 'Gift claim failed' });
     }
   };
