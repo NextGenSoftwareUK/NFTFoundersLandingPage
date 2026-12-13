@@ -1,6 +1,6 @@
 const crypto = require("crypto");
 const { getRedis } = require("../lib/redisClient");
-const { adminRefusal } = require("../lib/adminAuth");
+const { adminRefusal, sendRefusal } = require("../lib/adminAuth");
 const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
@@ -172,11 +172,13 @@ async function handler(req, res) {
     let retryUnknown = false;
     if (body.action !== undefined) {
       if (body.action !== 'retry-mint') return res.status(400).json({ error: 'Unknown action' });
-      const refusal = adminRefusal(body.password);
-      if (refusal) return res.status(refusal.status).json(refusal.body);
-      retryUnknown = true;
     }
     const redis = await getRedis();
+    if (body.action !== undefined) {
+      const refusal = await adminRefusal(body.password, { redis, req });
+      if (refusal) return sendRefusal(res, refusal);
+      retryUnknown = true;
+    }
     const orderId = body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
     const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;

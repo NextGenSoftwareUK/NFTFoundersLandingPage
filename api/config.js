@@ -1,5 +1,5 @@
 const { getRedis } = require('../lib/redisClient');
-const { adminRefusal } = require('../lib/adminAuth');
+const { adminRefusal, sendRefusal } = require('../lib/adminAuth');
 const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 const { sendOrderConfirmation } = require('../lib/confirmationEmail');
 
@@ -51,8 +51,8 @@ module.exports = async function handler(req, res) {
   // ── Admin POST ──
   if (req.method === 'POST') {
     const { password, action, namespace } = req.body || {};
-    const refusal = adminRefusal(password);
-    if (refusal) return res.status(refusal.status).json(refusal.body);
+    const refusal = await adminRefusal(password, { redis, req });
+    if (refusal) return sendRefusal(res, refusal);
 
     // Resetting counts or deleting every order is for test data only.
     if ((action === 'reset-counts' || action === 'reset-all') && !TEST_MODE) {
