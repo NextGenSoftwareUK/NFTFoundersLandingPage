@@ -44,7 +44,9 @@ Has `workflow_dispatch` + hourly `schedule` fallback + push trigger.
 | `STRIPE_PK_LIVE` | Stripe publishable key (live) |
 | `STRIPE_SECRET_KEY_TEST` | Stripe secret key (test) |
 | `STRIPE_SECRET_KEY_LIVE` | Stripe secret key (live) |
-| `ADMIN_PASSWORD` | Admin panel password |
+| `ADMIN_PASSWORD` | Admin panel password. Ten wrong attempts from one address in 15 minutes lock that address out (longer each repeat); 60 from any address lock the check for everyone for 15 minutes |
+| `CRON_SECRET` | Secret Vercel sends as `Authorization: Bearer <CRON_SECRET>` on the email-queue cron (`vercel.json`). Required: while unset the queue is refused |
+| `EMAIL_QUEUE_SECRET` | Secret for the manual `resend-confirmation` action |
 | `OWNER_NOTIFICATION_EMAIL` | Comma-separated notification emails e.g. `davidellams@hotmail.com,david.ellams@oasisomniverse.one` |
 | `MINT_OPEN` | `true` = mint modal enabled; `false`/unset = coming soon/waitlist popup |
 | `EVM_RECEIVER` | EVM wallet address for ETH/BNB/MATIC payments |
@@ -66,7 +68,7 @@ Has `workflow_dispatch` + hourly `schedule` fallback + push trigger.
 | `api/config.js` | Public GET: returns mintOpen, Stripe PK, SOL/EVM addresses, mint counts. Admin POST: manage waitlist, overrides, orders. |
 | `api/oasis.js` | Core mint endpoint — handles SOL payment verification, OASIS NFT mint, order completion, owner notification |
 | `api/createPayment.js` | Creates Stripe PaymentIntent, stores pending order in Redis |
-| `api/notify.js` | Waitlist signup — saves email to Redis, sends owner notification via Resend |
+| `api/notify.js` | Waitlist signup in two steps: emails a code, and adds the address (and the early-bird attribute) only when the code is entered; then notifies the owner via Resend |
 | `api/gift-order.js` | Handles free/gift mints (price override = 0) |
 
 ### Redis Key Namespace

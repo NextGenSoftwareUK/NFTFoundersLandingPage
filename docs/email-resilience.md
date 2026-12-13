@@ -42,10 +42,9 @@ Emails stay in the queue until successfully sent or until they exceed **10 attem
 { "path": "/api/sendEmail", "schedule": "*/10 * * * *" }
 ```
 
-The GET handler calls `handleProcessEmailQueue`, which drains up to 20 emails per invocation. Requires the `EMAIL_QUEUE_SECRET` query param if that env var is set:
-```
-GET /api/sendEmail?secret=YOUR_SECRET
-```
+The GET handler calls `handleProcessEmailQueue`, which drains up to 20 emails per invocation.
+
+**Authentication:** the request must carry `Authorization: Bearer <CRON_SECRET>`. Vercel adds this header to cron requests by itself when a `CRON_SECRET` environment variable is set on the project, so `vercel.json` needs no change. The secret is compared once, in constant time. While `CRON_SECRET` is not set, every queue request is refused with 500 and nothing is sent. A secret in the query string or the body is not accepted. Ten wrong secrets from one address inside 15 minutes lock that address out (429 with `Retry-After`).
 
 ---
 
@@ -65,10 +64,12 @@ Content-Type: application/json
 }
 ```
 
+Wrong secrets are counted and locked out like the queue secret above.
+
 **What it does:**
 1. Looks up `order:<orderId>` in Redis
 2. Verifies status is `minted`
-3. Reconstructs the confirmation email from order fields (`email`, `tier`, `mintTx`, `avatarActivationUrl`, `avatarCreated`)
+3. Reconstructs the confirmation email from order fields (`email`, `tier`, `mintTx`) and, when an avatar was registered for the order and is still waiting, its activation link (looked up from the saved activation record, see below)
 4. Checks if the email is on the waitlist (to set the Early Bird flag)
 5. Sends via `handleSendEmail` (which itself uses `resendWithRetry`)
 
@@ -86,7 +87,8 @@ Content-Type: application/json
 |---|---|---|
 | `RESEND_API_KEY` | Yes | Resend API key |
 | `EMAIL_FROM` | Yes | Verified sender address (e.g. `noreply@oasisomniverse.one`) |
-| `EMAIL_QUEUE_SECRET` | Recommended | Protects the cron GET and manual resend endpoints |
+| `CRON_SECRET` | Yes | Bearer secret for the queue routes (cron GET and `process-email-queue`). Vercel sends it as `Authorization: Bearer <CRON_SECRET>` on each cron call. Unset: the queue is refused |
+| `EMAIL_QUEUE_SECRET` | Yes for manual resend | Secret for the manual `resend-confirmation` action. Unset: the action is refused |
 
 ---
 
@@ -104,10 +106,21 @@ Or inspect via Railway's Redis panel.
 
 ```
 POST /api/sendEmail
-{ "action": "process-email-queue", "secret": "<EMAIL_QUEUE_SECRET>" }
+{ "action": "process-email-queue" }   with header  Authorization: Bearer <CRON_SECRET>
 ```
 
 Response:
 ```json
 { "success": true, "sent": 3, "failed": 0, "remaining": 0 }
 ```
+
+---
+
+## Avatar Activation Link
+
+When a buyer's email has no OASIS avatar yet, the mint registers one for the email stored on the paid order. The registration saves an activation record at once (`avatar-activation:<key>`, with pointers `avatar-activation-order:<orderId>` and `avatar-activation-email:<email>`; 30 days). The record holds the verification token and no password. The buyer's email is not marked verified at mint.
+
+- The link is never in an API response. `sendOrderConfirmation()` adds it to the confirmation email, which goes only to the email stored on the order, on the public mint, the admin retry and mark-minted. An avatar created on an attempt that failed or had an unknown outcome gets its link when the order is finally minted.
+- Redeeming the link (`action: activate` with email, key and a new password) verifies the email with the stored token, sets the password and deletes the record. Redeeming is limited per address and email.
+- `action: resend-activation` (email only) sends the stored link again, only to the email of a minted order, limited to 3 per email and 5 per address per hour. It changes no password and does not sign in as the platform avatar. Its answer is the same whether or not an avatar exists.
+- The link in the email is the only way to activate; an older activation link in a stored order is shown only on the admin page.
