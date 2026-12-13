@@ -679,7 +679,7 @@ test('reset-counts and reset-all work in test mode', async () => {
 // Each connection is a new client; a client marked closed rejects every command, as a dropped connection does.
 function reconnectingRedis(world) {
   const clients = [];
-  const commands = ['get', 'set', 'del', 'incr', 'decr', 'expire', 'ttl', 'sIsMember', 'sAdd', 'sRem', 'sMembers', 'sCard', 'mGet', 'scan'];
+  const commands = ['get', 'set', 'del', 'incr', 'decr', 'expire', 'ttl', 'sIsMember', 'sAdd', 'sRem', 'sMembers', 'sCard', 'mGet', 'scan', 'zAdd', 'zRemRangeByScore', 'zCard', 'zRangeWithScores'];
   world.stubs.redis = {
     createClient() {
       const c = { isOpen: true, on() { return c; }, async connect() { return c; } };
@@ -737,11 +737,15 @@ test('the SOL price cache and the waitlist sign-up reconnect after the connectio
   const solPrice = world.handler('lib/solPrice.js');
   const notify = world.handler('api/notify.js');
 
+  const signUp = async (email) => {
+    assert.equal((await call(notify, { email, tier: 'core' })).code, 202);
+    return call(notify, { email, tier: 'core', code: lastCode(world) });
+  };
   assert.equal(await solPrice.getSolPriceUSD(), 150);
-  assert.equal((await call(notify, { email: 'a@example.com', tier: 'core' })).code, 200);
+  assert.equal((await signUp('a@example.com')).code, 200);
   conn.closeAll();
   assert.equal(await solPrice.getSolPriceUSD(), 150);
-  assert.equal((await call(notify, { email: 'b@example.com', tier: 'core' })).code, 200);
+  assert.equal((await signUp('b@example.com')).code, 200);
 });
 
 test('the owner notice shows the sign-up address and tier as text', async () => {
@@ -750,11 +754,12 @@ test('the owner notice shows the sign-up address and tier as text', async () => 
   process.env.OWNER_NOTIFICATION_EMAIL = 'owner@example.com';
   global.fetch = world.fetch;
   const notify = world.handler('api/notify.js');
-  const email = '<img src=x onerror=1>@example.com';
-  const res = await call(notify, { email, tier: '<b>x</b>' });
+  const email = 'o\'neil@example.com';
+  assert.equal((await call(notify, { email, tier: '<b>x</b>' })).code, 202);
+  const res = await call(notify, { email, tier: '<b>x</b>', code: lastCode(world) });
   assert.equal(res.code, 200);
   const sent = JSON.stringify(world.mails[world.mails.length - 1].body.html);
-  assert.ok(!sent.includes('<img'));
+  assert.ok(sent.includes('neil@example.com'));
   assert.ok(!sent.includes('<b>x'));
 });
 

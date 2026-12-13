@@ -2348,6 +2348,9 @@ function openModal(tier) {
     document.body.style.overflow = 'hidden';
     document.getElementById('notifyResult').textContent = '';
     document.getElementById('notifyEmail').value = '';
+    document.getElementById('notifyCode').value = '';
+    document.getElementById('notifyCode').style.display = 'none';
+    notifyAwaitingCode = false;
     document.getElementById('notifyBtn').disabled = false;
     document.getElementById('notifyBtn').textContent = 'JOIN THE WAITLIST';
     document.getElementById('notifyForm').onsubmit = function(e) { submitNotify(e, tier); };
@@ -4093,6 +4096,8 @@ document.querySelectorAll('.nav-links a').forEach(a => {
       <input id="notifyEmail" type="email" required placeholder="your@email.com"
         style="background:rgba(255,255,255,.06);border:1px solid rgba(0,229,255,.3);border-radius:10px;padding:14px 16px;color:#e0e0e0;font-family:'Share Tech Mono',monospace;font-size:15px;outline:none;width:100%;box-sizing:border-box;"
         onfocus="this.style.borderColor='rgba(0,229,255,.7)'" onblur="this.style.borderColor='rgba(0,229,255,.3)'" />
+      <input id="notifyCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="8-digit code from your email"
+        style="display:none;background:rgba(255,255,255,.06);border:1px solid rgba(0,229,255,.3);border-radius:10px;padding:14px 16px;color:#e0e0e0;font-family:'Share Tech Mono',monospace;font-size:15px;outline:none;width:100%;box-sizing:border-box;" />
       <button type="submit" id="notifyBtn"
         style="background:linear-gradient(135deg,#006080,#00b4d8,#80e8ff);color:#001a24;font-family:'Orbitron',sans-serif;font-size:13px;font-weight:700;letter-spacing:.15em;border:none;border-radius:10px;padding:15px;cursor:pointer;transition:opacity .2s;">
         JOIN THE WAITLIST
@@ -4114,32 +4119,51 @@ document.getElementById('comingSoonModal').addEventListener('click', function(e)
   if (e.target === this) closeComingSoon();
 });
 
+// The waitlist has two steps: the address gets a code by email, then the code confirms the address.
+let notifyAwaitingCode = false;
 async function submitNotify(e, tier) {
   e.preventDefault();
   const email = document.getElementById('notifyEmail').value.trim();
+  const codeInput = document.getElementById('notifyCode');
   const btn = document.getElementById('notifyBtn');
   const result = document.getElementById('notifyResult');
   btn.disabled = true;
   btn.textContent = 'SENDING...';
   result.textContent = '';
+  const idle = () => { btn.disabled = false; btn.textContent = notifyAwaitingCode ? 'CONFIRM CODE' : 'JOIN THE WAITLIST'; };
   try {
+    const payload = { email, tier };
+    if (notifyAwaitingCode) payload.code = codeInput.value.trim();
     const res = await fetch('/api/notify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, tier })
+      body: JSON.stringify(payload)
     });
-    if (res.ok) {
+    if (res.status === 202) {
+      notifyAwaitingCode = true;
+      codeInput.style.display = '';
+      result.style.color = '#00e5ff';
+      result.textContent = 'We emailed you a code. Enter it to confirm your place.';
+      idle();
+    } else if (res.ok) {
       result.style.color = '#00e5ff';
       result.textContent = "✓ You're on the waitlist! We'll email you with early access on or before 22nd July.";
       btn.textContent = 'REGISTERED';
+    } else if (res.status === 429) {
+      result.style.color = '#ff6b6b';
+      result.textContent = '✗ Please wait a little before trying again.';
+      idle();
+    } else if (res.status === 403) {
+      result.style.color = '#ff6b6b';
+      result.textContent = '✗ That code is wrong or has expired.';
+      idle();
     } else {
       throw new Error('Server error');
     }
   } catch {
     result.style.color = '#ff6b6b';
     result.textContent = '✗ Something went wrong — please try again.';
-    btn.disabled = false;
-    btn.textContent = 'NOTIFY ME WHEN OPEN';
+    idle();
   }
 }
 </script>
