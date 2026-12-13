@@ -1,5 +1,6 @@
 const crypto = require("crypto");
-const { createClient } = require("redis");
+const { pendingKey } = require("./_lib/founderActivation.cjs");
+const { getRedis } = require("../lib/redisClient");
 const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
@@ -24,15 +25,6 @@ async function resendWithRetry(payload, maxAttempts = 3) {
     if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
   }
   throw new Error(lastErr);
-}
-
-// ── Redis (transactional data: orders, mint counts, locks, waitlists) ──
-const redis = createClient({ url: process.env.REDIS_URL, socket: { reconnectStrategy: false } });
-redis.on("error", (err) => console.error("Redis error:", err.message));
-let redisReady = null;
-async function ensureRedis() {
-  if (!redisReady) redisReady = redis.connect();
-  return redisReady;
 }
 
 // ── OASIS Web4 SDK (module-level singleton, reused across warm invocations) ──
@@ -141,10 +133,12 @@ async function verifyAvatarEmail(oasis, token) {
   return res;
 }
 
-async function storeActivationRecord({ email, username, activationKey, avatarId, verificationToken, tempPassword, testMode }) {
-  const record = { email, username, activationKey, avatarId, verificationToken, tempPassword, testMode, createdAt: Date.now() };
-  await redis.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
-  return record;
+async function storeActivationRecord(redis, { email, username, activationKey, avatarId }) {
+  const record = JSON.stringify({ email, username, avatarId, issuanceId: activationKey });
+  await redis.multi()
+    .set(P + 'avatar-activation:' + activationKey, record, { EX: ACTIVATION_TTL_SECONDS })
+    .set(pendingKey(P, email), record)
+    .exec();
 }
 
 function buildActivationUrl({ email, activationKey }) {
@@ -173,7 +167,7 @@ async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   try {
-    await ensureRedis();
+    const redis = await getRedis();
     const orderId = req.body && req.body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
     const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
@@ -194,7 +188,6 @@ async function handler(req, res) {
           state.recipientEmail = recipientEmail;
           let buyerAvatar = null;
           let createdNewAvatar = false;
-          let tempPassword = null;
           let verificationToken = null;
 
           if (recipientEmail) {
@@ -209,7 +202,6 @@ async function handler(req, res) {
                   try {
                     const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
                     buyerAvatar = reg.avatar;
-                    tempPassword = reg.password;
                     verificationToken = reg.verificationToken;
                     if (verificationToken) {
                       try { await verifyAvatarEmail(oasis, verificationToken); } catch (verifyErr) {
@@ -230,7 +222,7 @@ async function handler(req, res) {
           }
 
           const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
-          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken };
+          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
           payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
           payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
           payload.Price = order.priceSOL || 0;
@@ -262,7 +254,7 @@ async function handler(req, res) {
         },
 
         afterMint: async (order) => {
-          const { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken } = state.buyer;
+          const { buyerAvatar, buyerAvatarId, createdNewAvatar } = state.buyer;
           const ap = state.avatarProvision;
           if (buyerAvatarId) {
             ap.avatarId = buyerAvatarId;
@@ -270,9 +262,9 @@ async function handler(req, res) {
             if (createdNewAvatar && buyerAvatar) {
               const activationKey = crypto.randomUUID();
               const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
-              await storeActivationRecord({
+              await storeActivationRecord(redis, {
                 email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
-                avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
+                avatarId: buyerAvatarId
               });
               ap.activationKey = activationKey;
               ap.activationUrl = activationUrl;
