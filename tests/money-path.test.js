@@ -679,7 +679,7 @@ test('reset-counts and reset-all work in test mode', async () => {
 // Each connection is a new client; a client marked closed rejects every command, as a dropped connection does.
 function reconnectingRedis(world) {
   const clients = [];
-  const commands = ['get', 'set', 'del', 'incr', 'decr', 'expire', 'ttl', 'sIsMember', 'sAdd', 'sRem', 'sMembers', 'sCard', 'mGet', 'scan', 'zAdd', 'zRemRangeByScore', 'zCard', 'zRangeWithScores'];
+  const commands = ['get', 'set', 'del', 'incr', 'decr', 'expire', 'ttl', 'sIsMember', 'sAdd', 'sRem', 'sMembers', 'sCard', 'mGet', 'scan', 'zAdd', 'zRemRangeByScore', 'zRemRangeByRank', 'zRem', 'zCard', 'zRangeWithScores'];
   world.stubs.redis = {
     createClient() {
       const c = { isOpen: true, on() { return c; }, async connect() { return c; } };

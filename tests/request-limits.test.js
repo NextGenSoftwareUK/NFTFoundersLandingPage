@@ -112,3 +112,34 @@ test('gift-order answers 429 past its limit', async () => {
   assert.ok(codes.slice(0, 20).every((c) => c !== 429));
   assert.ok(codes.slice(20).every((c) => c === 429));
 });
+
+test('a caller that waits the Retry-After time is let in again', async () => {
+  const { slidingWindowHit } = require('../lib/rateLimit');
+  const redis = new H.FakeRedis();
+  let t = 1_000_000;
+  const hit = () => slidingWindowHit(redis, 'rl:test', { limit: 2, windowSeconds: 10, now: () => t });
+  await hit();
+  t += 1000;
+  await hit();
+  t += 1000;
+  const refused = await hit();
+  assert.equal(refused.allowed, false);
+  t += refused.retryAfter * 1000;
+  assert.equal((await hit()).allowed, true, `refused again after waiting ${refused.retryAfter}s`);
+});
+
+test('a caller that keeps sending is still limited, and its window stays small', async () => {
+  const { slidingWindowHit } = require('../lib/rateLimit');
+  const redis = new H.FakeRedis();
+  let t = 1_000_000;
+  let last;
+  for (let i = 0; i < 500; i++) {
+    t += 10;
+    last = await slidingWindowHit(redis, 'rl:flood', { limit: 5, windowSeconds: 60, now: () => t });
+  }
+  assert.equal(last.allowed, false);
+  assert.ok(redis.zs.get('rl:flood').length <= 6, `window holds ${redis.zs.get('rl:flood').length} entries`);
+  // Every request counts, so the caller is let in once a full window has passed since its last five.
+  t += last.retryAfter * 1000;
+  assert.equal((await slidingWindowHit(redis, 'rl:flood', { limit: 5, windowSeconds: 60, now: () => t })).allowed, true);
+});
