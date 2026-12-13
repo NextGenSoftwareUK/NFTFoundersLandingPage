@@ -165,7 +165,10 @@ async function handleActivate(req, res) {
   }
 
   const { username, verificationToken, avatarId } = record;
-  if (!username || !verificationToken || !avatarId) {
+  // A record saved at registration names its order, and its key has only ever been emailed. Older records
+  // (no order) were also handed to the caller in the mint answer, so they still need their stored token.
+  const emailedOnly = !!record.orderId;
+  if (!username || !avatarId || (!verificationToken && !emailedOnly)) {
     console.error('[activate] incomplete activation record for order', record.orderId);
     return res.status(500).json({ error: "Incomplete activation record — please contact support" });
   }
@@ -180,10 +183,24 @@ async function handleActivate(req, res) {
   const wizardJwt = login.data?.result?.result?.jwtToken ?? login.data?.result?.jwtToken;
   if (!wizardJwt) throw new Error('platform login returned no token');
 
-  // The email is proven by the emailed key, so the stored verification token is used now. A token that was
-  // already used does not stop the buyer from choosing a password.
-  const verify = await oasisJson(`/api/avatar/verify-email?token=${encodeURIComponent(verificationToken)}`, { method: "GET" });
-  if (oasisFailed(verify)) console.warn('[activate] email verification was not accepted for order', record.orderId);
+  // The email is proven by the emailed key, so it is verified now. The stored token is used when WEB4 gave
+  // one at registration. WEB4 leaves the token out of its register answer, so the avatar of a record that was
+  // only ever emailed is verified through the platform's own verify route instead; WEB4 refuses the sign-in of
+  // an unverified avatar, so if that fails no password is set and the key is kept for another try.
+  // For an older record, a token that was already used does not stop the buyer from choosing a password.
+  let verified = false;
+  if (verificationToken) {
+    verified = !oasisFailed(await oasisJson(`/api/avatar/verify-email?token=${encodeURIComponent(verificationToken)}`, { method: "GET" }));
+  }
+  if (!verified && emailedOnly) {
+    const platformVerify = await oasisJson(`/api/avatar/${encodeURIComponent(avatarId)}/verify`, {
+      method: "POST",
+      headers: { ...json, "Authorization": `Bearer ${wizardJwt}` }
+    });
+    verified = !oasisFailed(platformVerify) && platformVerify.data.result?.result !== false;
+    if (!verified) throw new Error(`email verification failed (${platformVerify.status})`);
+  }
+  if (!verified) console.warn('[activate] email verification was not accepted for order', record.orderId);
 
   const update = await oasisJson(`/api/Avatar/update-by-id/${encodeURIComponent(avatarId)}`, {
     method: "POST",

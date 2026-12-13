@@ -34,7 +34,9 @@ function setup(worldOpts) {
           register: async (req) => {
             registered.push(JSON.parse(JSON.stringify(req)));
             existing.set(req.Email, { avatarId: `av-${registered.length}`, username: req.Username });
-            return { isError: false, result: { avatarId: `av-${registered.length}`, username: req.Username }, raw: { result: { verificationToken: `vt-${registered.length}` } } };
+            // WEB4 leaves the verification token out of the register answer; world.noToken models that.
+            const raw = world.noToken ? { result: { avatarId: `av-${registered.length}` } } : { result: { verificationToken: `vt-${registered.length}` } };
+            return { isError: false, result: { avatarId: `av-${registered.length}`, username: req.Username }, raw };
           },
           verifyEmail: async ({ token }) => { verified.push(token); return { isError: false }; }
         };
@@ -256,4 +258,53 @@ test('nothing logged holds an activation key, a password, a client secret or a f
     assert.ok(!log.includes(BUYER_EMAIL), 'full email');
     assert.ok(!log.includes(H.BUYER), 'full wallet');
   } finally { Object.assign(console, saved); }
+});
+
+test('an avatar registered without a verification token is verified through the platform route when its key is redeemed', async () => {
+  const world = setup();
+  world.noToken = true;
+  await put(world, order());
+  await send(world.handler('api/oasis.js'), { orderId: 'o1' });
+  const [[recordKey, raw]] = activationRecords(world);
+  assert.equal(JSON.parse(raw).verificationToken, null);
+  const key = recordKey.split(':')[1];
+  const ok = await send(world.handler('api/sendEmail.js'), { action: 'activate', email: BUYER_EMAIL, key, newPassword: 'a-new-password' });
+  assert.equal(ok.code, 200, JSON.stringify(ok.body));
+  const verify = world.oasisCalls.find((c) => c.url === `${OASIS}/api/avatar/av-1/verify`);
+  assert.ok(verify, JSON.stringify(world.oasisCalls.map((c) => c.url)));
+  assert.equal(verify.method, 'POST');
+  const update = world.oasisCalls.findIndex((c) => c.url.includes('/api/Avatar/update-by-id/av-1'));
+  assert.ok(update > world.oasisCalls.indexOf(verify), 'the email is verified before the password is set');
+  assert.equal(await world.redis.get(`avatar-activation:${key}`), null);
+});
+
+test('when the email cannot be verified, no password is set and the key stays usable', async () => {
+  const world = setup();
+  world.noToken = true;
+  await put(world, order());
+  await send(world.handler('api/oasis.js'), { orderId: 'o1' });
+  const [[recordKey]] = activationRecords(world);
+  const key = recordKey.split(':')[1];
+  const base = world.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).endsWith('/verify')) {
+      world.oasisCalls.push({ url: String(url), method: init.method });
+      return { ok: false, status: 401, text: async () => JSON.stringify({ result: { isError: true, message: 'Unauthorized' } }) };
+    }
+    return base(url, init);
+  };
+  const res = await send(world.handler('api/sendEmail.js'), { action: 'activate', email: BUYER_EMAIL, key, newPassword: 'a-new-password' });
+  assert.equal(res.code, 500);
+  assert.ok(!world.oasisCalls.some((c) => c.url.includes('/update-by-id/')), 'no password was set');
+  assert.ok(await world.redis.get(`avatar-activation:${key}`), 'the key is kept for another try');
+});
+
+test('an older record without its order still needs its stored token', async () => {
+  const world = setup();
+  await world.redis.set('avatar-activation:older-key', JSON.stringify({
+    email: BUYER_EMAIL, username: 'founder-abc', avatarId: 'av-old', verificationToken: '', testMode: false, createdAt: 1
+  }));
+  const res = await send(world.handler('api/sendEmail.js'), { action: 'activate', email: BUYER_EMAIL, key: 'older-key', newPassword: 'a-new-password' });
+  assert.equal(res.code, 500);
+  assert.deepEqual(world.oasisCalls, []);
 });
