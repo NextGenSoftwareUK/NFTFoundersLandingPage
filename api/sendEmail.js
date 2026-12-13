@@ -1,12 +1,16 @@
 const crypto = require("crypto");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
+const { checkSecret, sendRefusal } = require("../lib/adminAuth");
 
-// Constant-time comparison of a supplied secret with the configured one; false when either is missing.
-function secretMatches(supplied, expected) {
-  if (typeof supplied !== 'string' || typeof expected !== 'string' || !supplied || !expected) return false;
-  const digest = (v) => crypto.createHash('sha256').update(v).digest();
-  return crypto.timingSafeEqual(digest(supplied), digest(expected));
+// The scheduled job (Vercel cron) sends Authorization: Bearer <CRON_SECRET>. It is checked here, once, in
+// constant time; while CRON_SECRET is not set every request for the queue is refused.
+async function cronRefusal(req, redis) {
+  const header = String((req.headers && req.headers.authorization) || '');
+  const supplied = header.startsWith('Bearer ') ? header.slice(7) : '';
+  return checkSecret({
+    redis, req, scope: 'cron', supplied, expected: process.env.CRON_SECRET, unset: 'CRON_SECRET env var not set'
+  });
 }
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -65,11 +69,9 @@ async function queueFailedEmail(payload) {
 }
 
 async function handleProcessEmailQueue(req, res) {
-  const secret = process.env.EMAIL_QUEUE_SECRET;
-  if (secret && req.body?.secret !== secret)
-    return res.status(401).json({ error: 'Unauthorized' });
-
   const redisClient = await ensureRedis();
+  const refusal = await cronRefusal(req, redisClient);
+  if (refusal) return sendRefusal(res, refusal);
   const results = { sent: 0, failed: 0, remaining: 0 };
 
   // Process up to 20 queued emails per call
@@ -114,10 +116,12 @@ async function handleProcessEmailQueue(req, res) {
 
 async function handleResendConfirmation(req, res) {
   const { orderId, secret } = req.body || {};
-  if (!secretMatches(secret, process.env.EMAIL_QUEUE_SECRET)) return res.status(401).json({ error: 'Unauthorized' });
+  const redisClient = await ensureRedis();
+  if (!process.env.EMAIL_QUEUE_SECRET) return res.status(401).json({ error: 'Unauthorized' });
+  const refusal = await checkSecret({ redis: redisClient, req, scope: 'mailsecret', supplied: secret, expected: process.env.EMAIL_QUEUE_SECRET });
+  if (refusal) return sendRefusal(res, refusal);
   if (!orderId) return res.status(400).json({ error: 'Missing orderId' });
 
-  const redisClient = await ensureRedis();
   const raw = await redisClient.get(`${P}order:${orderId}`);
   if (!raw) return res.status(404).json({ error: 'Order not found' });
 
@@ -345,11 +349,7 @@ module.exports = async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
 
   // Vercel cron fires GET — use it to drain the email queue
-  if (req.method === "GET") {
-    const secret = process.env.EMAIL_QUEUE_SECRET;
-    if (secret && req.query?.secret !== secret) return res.status(401).json({ error: 'Unauthorized' });
-    return await handleProcessEmailQueue(req, res);
-  }
+  if (req.method === "GET") return await handleProcessEmailQueue(req, res);
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
