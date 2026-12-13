@@ -23,6 +23,15 @@ const paidOrder = (over = {}) => ({
   wallet: H.BUYER, priceUSD: 149, email: null, createdAt: Date.now(), ...over
 });
 const readOrder = async (world, id = 'o1', prefix = '') => JSON.parse(await world.redis.get(`${prefix}order:${id}`));
+const { MINT_LOCK_TTL_SECONDS } = require(path.join(ROOT, 'lib', 'mint.js'));
+
+// Moves an order past its mint wait: the mint lock has expired and its mint times lie further back than the lock time.
+async function elapse(world, id = 'o1') {
+  await world.redis.del(`mintlock:${id}`);
+  const order = await readOrder(world, id);
+  for (const k of ['mintUnknownAt', 'mintStartedAt']) if (order[k]) order[k] -= MINT_LOCK_TTL_SECONDS * 1000 + 1000;
+  await world.redis.set(`order:${id}`, JSON.stringify(order));
+}
 
 async function setup(order, world = makeWorld()) {
   setEnv({ ADMIN_PASSWORD: ADMIN });
@@ -115,10 +124,12 @@ test('a failure before the request is sent releases the place and the order', as
   assert.ok(['0', null].includes(await world.redis.get('mint_count:supporter')));
 });
 
-test('an unknown outcome releases the mint lock so the admin retry can take it', async () => {
+// OASIS may still be working on a request whose answer was lost, so nothing may send another one yet.
+test('an unknown outcome keeps the mint lock until it expires', async () => {
   const { world, oasis } = await setup(paidOrder(), makeWorld({ throwMints: 1 }));
-  await call(oasis, { orderId: 'o1' });
-  assert.equal(await world.redis.get('mintlock:o1'), null);
+  assert.equal((await call(oasis, { orderId: 'o1' })).code, 202);
+  assert.ok(await world.redis.get('mintlock:o1'), 'the mint lock is still held');
+  assert.equal(await world.redis.ttl('mintlock:o1'), MINT_LOCK_TTL_SECONDS);
 });
 
 async function unknownOrder(extra = {}) {
@@ -127,8 +138,59 @@ async function unknownOrder(extra = {}) {
   return ctx;
 }
 
+test('admin retry-mint is refused until the unknown outcome is older than the lock time, and says until when', async () => {
+  const { world, oasis } = await unknownOrder();
+  const unknownAt = (await readOrder(world)).mintUnknownAt;
+  await world.redis.del('mintlock:o1'); // even without the lock, the time rule holds
+  const early = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  assert.equal(early.code, 409, JSON.stringify(early.body));
+  assert.equal(early.body.retryAfter, unknownAt + MINT_LOCK_TTL_SECONDS * 1000);
+  assert.equal(world.mints.length, 1);
+  assert.equal((await readOrder(world)).status, 'mint_unknown');
+
+  await elapse(world);
+  assert.equal((await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' })).code, 200);
+  assert.equal(world.mints.length, 2);
+});
+
+test('the mint lock outlasts the function and every wait the mint request asks OASIS for', async () => {
+  const { world, oasis } = await setup(paidOrder());
+  assert.equal((await call(oasis, { orderId: 'o1' })).code, 200);
+  const payload = world.mints[0];
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const functionLimit = cfg.functions['api/oasis.js'].maxDuration;
+  const margin = 60;
+  const waits = payload.WaitForNFTToMintInSeconds + payload.WaitForNFTToVerifyInSeconds + payload.WaitForNFTToSendInSeconds;
+  const needed = functionLimit + waits + margin;
+  assert.ok(payload.WaitForNFTToMintInSeconds > 0 && payload.WaitForNFTToVerifyInSeconds > 0 && payload.WaitForNFTToSendInSeconds > 0);
+  assert.equal(await world.redis.ttl('mintlock:o1'), MINT_LOCK_TTL_SECONDS);
+  assert.ok(MINT_LOCK_TTL_SECONDS >= needed, `lock ${MINT_LOCK_TTL_SECONDS}s, needed ${needed}s`);
+});
+
+test('a retry that fails before the request is sent leaves the order as it was and releases the lock', async () => {
+  const { world, oasis } = await unknownOrder();
+  await elapse(world);
+  const before = await readOrder(world);
+  world.failLogin = true;
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  assert.equal(res.code, 500);
+  assert.equal(world.mints.length, 1);
+  assert.deepEqual(await readOrder(world), before);
+  assert.equal(await world.redis.get('mintlock:o1'), null);
+  assert.equal(await world.redis.get('mint_count:supporter'), '1');
+});
+
+test('the admin order list gives each undecided order the time a retry is allowed', async () => {
+  const { world, config } = await unknownOrder();
+  const unknownAt = (await readOrder(world)).mintUnknownAt;
+  const res = await call(config, { password: ADMIN });
+  const listed = res.body.orders.find((o) => o.orderId === 'o1');
+  assert.equal(listed.retryAfter, unknownAt + MINT_LOCK_TTL_SECONDS * 1000);
+});
+
 test('admin retry-mint mints the order through the same lock without a second place', async () => {
   const { world, oasis } = await unknownOrder();
+  await elapse(world);
   const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(world.mints.length, 2);
@@ -149,6 +211,7 @@ test('admin retry-mint needs the admin password', async () => {
 
 test('admin retry-mint refuses while another mint holds the lock', async () => {
   const { world, oasis } = await unknownOrder();
+  await elapse(world);
   await world.redis.set('mintlock:o1', '1', { NX: true, EX: 900 });
   const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
   assert.equal(res.code, 409);
@@ -164,6 +227,7 @@ test('admin retry-mint only works for an order whose mint outcome is unknown', a
 
 test('a retry that is unknown again stays mint_unknown and keeps one place', async () => {
   const { world, oasis } = await unknownOrder();
+  await elapse(world);
   world.throwMints = 1;
   const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
   assert.equal(res.code, 202);
@@ -173,6 +237,7 @@ test('a retry that is unknown again stays mint_unknown and keeps one place', asy
 
 test('admin mark-minted closes a mint_unknown order without minting', async () => {
   const { world, config } = await unknownOrder();
+  await elapse(world);
   const res = await call(config, { action: 'mark-minted', password: ADMIN, orderId: 'o1', mintTx: 'tx-seen-on-chain' });
   assert.equal(res.code, 200, JSON.stringify(res.body));
   const order = await readOrder(world);
@@ -193,10 +258,13 @@ test('admin mark-minted needs the admin password and a mint_unknown order', asyn
   assert.equal((await readOrder(paid.world)).status, 'paid');
 });
 
-test('admin mark-minted refuses while a mint holds the lock', async () => {
+test('admin mark-minted refuses while a mint holds the lock, and says until when', async () => {
   const { world, config } = await unknownOrder();
+  await elapse(world);
   await world.redis.set('mintlock:o1', '1', { NX: true, EX: 900 });
-  assert.equal((await call(config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' })).code, 409);
+  const res = await call(config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' });
+  assert.equal(res.code, 409);
+  assert.ok(res.body.retryAfter > Date.now(), JSON.stringify(res.body));
   assert.equal((await readOrder(world)).status, 'mint_unknown');
 });
 
@@ -213,10 +281,17 @@ test('an order left in minting by a stopped function can be closed or retried on
   assert.equal(await ctx.world.redis.get('mint_count:supporter'), '1');
 });
 
-test('the function time limit covers the mint wait plus the send wait', () => {
+test('every wait the mint request asks OASIS for fits inside a function time limit every plan allows', async () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
   const limit = cfg.functions && cfg.functions['api/oasis.js'] && cfg.functions['api/oasis.js'].maxDuration;
-  assert.ok(limit >= 360 && limit <= 800, `maxDuration is ${limit}`);
+  assert.ok(limit > 0 && limit <= 300, `maxDuration is ${limit}`);
+  const { world, oasis } = await setup(paidOrder());
+  assert.equal((await call(oasis, { orderId: 'o1' })).code, 200);
+  const p = world.mints[0];
+  assert.equal(p.WaitTillNFTVerified, true);
+  const prepareTime = 60;
+  const waits = p.WaitForNFTToMintInSeconds + p.WaitForNFTToVerifyInSeconds + p.WaitForNFTToSendInSeconds;
+  assert.ok(waits + prepareTime <= limit, `waits ${waits}s + ${prepareTime}s, limit ${limit}s`);
 });
 
 // ---------------------------------------------------------------------------

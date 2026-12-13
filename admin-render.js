@@ -50,7 +50,8 @@
     }).join('') + expiryTag;
   }
 
-  function renderOrderRows(orders, fmt) {
+  function renderOrderRows(orders, fmt, now) {
+    if (now === undefined) now = Date.now();
     if (!orders.length) return '<tr class="empty-row"><td colspan="9">No orders found in Redis</td></tr>';
     return orders.map(o => {
       const id = escapeHtml(o.orderId || Math.random().toString(36).slice(2));
@@ -74,6 +75,8 @@
       ];
       // A mint whose outcome is unknown (or a mint that was stopped half way) needs a decision from the admin.
       const decision = o.status === 'mint_unknown' || o.status === 'minting';
+      // OASIS may still finish the last mint request until retryAfter; the server refuses a retry before then.
+      const waitUntil = decision && Number(o.retryAfter) > now ? Number(o.retryAfter) : null;
       return `
         <tr class="order-row" data-action="toggle-detail" data-id="${id}">
           <td><span class="chevron" id="chevron-${id}">▶</span></td>
@@ -94,6 +97,7 @@
               </div>
               ${o.avatarProvisionWarning ? `<div class="detail-warn">⚠ ${escapeHtml(o.avatarProvisionWarning)}</div>` : ''}
               ${decision ? `<div class="detail-warn">⚠ The mint request was sent but its result is not known. Check the wallet on chain first: if the NFT exists, mark the order minted; if it does not, retry the mint.</div>` : ''}
+              ${waitUntil ? `<div class="detail-warn">⏳ Wait until ${escapeHtml(fmt(waitUntil))} before you decide: OASIS may still finish the last mint request until then.</div>` : ''}
               <div style="margin-top:14px;text-align:right;">
                 ${decision ? `<button data-action="mark-minted" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(0,204,68,.1);border:1px solid rgba(0,204,68,.3);color:#00cc44;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✓ MARK MINTED</button><button data-action="retry-mint" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(240,165,0,.1);border:1px solid rgba(240,165,0,.3);color:#f0a500;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">↻ RETRY MINT</button>` : ''}
                 <button data-action="delete-order" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;border-radius:7px;background:rgba(255,50,50,.1);border:1px solid rgba(255,50,50,.3);color:#ff6b6b;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✕ DELETE ORDER</button>

@@ -798,6 +798,14 @@ async function removeWaitlistEmail(email) {
   } catch(e) { alert('Error: ' + e.message); }
 }
 
+// A refused order action. When a mint may still be running at OASIS, the server says until when.
+function orderActionError(data, fallback) {
+  if (data && Number(data.retryAfter) > 0) {
+    return new Error(`Wait until ${new Date(Number(data.retryAfter)).toLocaleString()}: OASIS may still finish the last mint request until then. Check the wallet on chain, then decide.`);
+  }
+  return new Error((data && data.error) || fallback);
+}
+
 async function deleteOrder(orderId) {
   if (!confirm(`Delete order ${orderId}?\n\nThis removes it from Redis only — the on-chain NFT is unaffected.`)) return;
   try {
@@ -817,7 +825,7 @@ async function markMinted(orderId) {
     const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: sessionPw, action: 'mark-minted', orderId, mintTx: tx.trim() || null }) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Mark minted failed');
+    if (!res.ok) throw orderActionError(data, 'Mark minted failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
 }
@@ -830,7 +838,7 @@ async function retryMint(orderId) {
       body: JSON.stringify({ password: sessionPw, action: 'retry-mint', orderId }) });
     const data = await res.json().catch(() => ({}));
     if (res.status === 202) alert('The result is still unknown. Check the wallet on chain, then mark it minted or retry again.');
-    else if (!res.ok) throw new Error(data.error || 'Retry failed');
+    else if (!res.ok) throw orderActionError(data, 'Retry failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); await loadData(); }
 }

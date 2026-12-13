@@ -1,7 +1,7 @@
 {
   "functions": {
     "api/oasis.js": {
-      "maxDuration": 360
+      "maxDuration": 300
     }
   },
   "crons": [

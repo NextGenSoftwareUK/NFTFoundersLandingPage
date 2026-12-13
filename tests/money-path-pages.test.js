@@ -170,10 +170,12 @@ test('admin: the mark-minted and retry-mint actions reach the server with the ad
   assert.match(ADMIN, /fetch\('\/api\/oasis'[\s\S]*?action: 'retry-mint'/);
 });
 
-function renderAdmin(data) {
+// The admin page's own scripts in a minimal page. `respond(url, body)` answers its requests; dialogs are recorded.
+function loadAdmin({ respond = () => new Promise(() => {}), confirmAnswer = true, promptAnswer = '' } = {}) {
   const elements = new Map();
   const byId = (id) => { if (!elements.has(id)) elements.set(id, makeElement({ id })); return elements.get(id); };
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const w = { requests: [], alerts: [], confirms: [] };
   const ctx = {
     console: { log() {}, warn() {}, error() {} },
     setTimeout, clearTimeout,
@@ -181,7 +183,14 @@ function renderAdmin(data) {
     sessionStorage: storage, localStorage: storage,
     navigator: { clipboard: { writeText: async () => {} } },
     location: { reload() {} },
-    fetch: () => new Promise(() => {}),
+    fetch: async (url, init) => {
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      w.requests.push({ url, body });
+      return respond(url, body);
+    },
+    alert: (m) => w.alerts.push(String(m)),
+    confirm: (m) => { w.confirms.push(String(m)); return confirmAnswer; },
+    prompt: () => promptAnswer,
     addEventListener() {}
   };
   ctx.window = ctx;
@@ -191,6 +200,11 @@ function renderAdmin(data) {
     const code = m[1] ? fs.readFileSync(path.join(ROOT, m[1]), 'utf8') : m[2];
     vm.runInContext(code, ctx, { filename: m[1] || 'admin.html' });
   }
+  return { ctx, byId, w };
+}
+
+function renderAdmin(data) {
+  const { ctx, byId } = loadAdmin();
   ctx.render(data);
   return byId('main-content').innerHTML;
 }
@@ -211,4 +225,38 @@ test('admin: the reset buttons are shown in test mode only', () => {
 test('admin: orders waiting for a mint decision are called out', () => {
   const html = renderAdmin(adminData({ testMode: false, orders: [{ orderId: 'u1', status: 'mint_unknown', tier: 'core', type: 'card' }] }));
   assert.match(html, /1 waiting for a mint decision/);
+});
+
+test('admin: an undecided order shows until when a mint may still be running', () => {
+  const now = Date.UTC(2026, 0, 1, 12, 0, 0);
+  const later = now + 10 * 60 * 1000;
+  const waiting = R.renderOrderRows([{ orderId: 'u1', status: 'mint_unknown', tier: 'core', type: 'card', retryAfter: later }], fmt, now);
+  assert.match(waiting, new RegExp(`Wait until ${fmt(later)}`));
+  const done = R.renderOrderRows([{ orderId: 'u1', status: 'mint_unknown', tier: 'core', type: 'card', retryAfter: now - 1 }], fmt, now);
+  assert.doesNotMatch(done, /Wait until/);
+});
+
+test('admin: a retry refused for the wait tells the admin until when', async () => {
+  const retryAfter = Date.UTC(2026, 0, 1, 12, 15, 0);
+  const { ctx, w } = loadAdmin({
+    respond: (url) => (url === '/api/oasis'
+      ? reply(409, { error: 'A mint may still be running at OASIS.', retryAfter })
+      : reply(500, {}))
+  });
+  await ctx.retryMint('u1');
+  assert.equal(w.alerts.length, 1, JSON.stringify(w.alerts));
+  assert.match(w.alerts[0], /Wait until/);
+  assert.ok(w.alerts[0].includes(new Date(retryAfter).toLocaleString()), w.alerts[0]);
+});
+
+test('admin: mark-minted refused for the wait tells the admin until when', async () => {
+  const retryAfter = Date.UTC(2026, 0, 1, 12, 15, 0);
+  const { ctx, w } = loadAdmin({
+    respond: (url, body) => (body && body.action === 'mark-minted'
+      ? reply(409, { error: 'A mint may still be running at OASIS.', retryAfter })
+      : reply(500, {}))
+  });
+  await ctx.markMinted('u1');
+  assert.equal(w.alerts.length, 1, JSON.stringify(w.alerts));
+  assert.ok(w.alerts[0].includes(`Wait until ${new Date(retryAfter).toLocaleString()}`), w.alerts[0]);
 });
