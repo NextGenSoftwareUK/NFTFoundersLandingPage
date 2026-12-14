@@ -10,7 +10,7 @@ test.afterEach(() => { global.fetch = realFetch; });
 
 const paidOrder = (over = {}) => ({
   orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false,
-  wallet: H.BUYER, priceUSD: 149, createdAt: Date.now(), ...over
+  wallet: H.BUYER, priceUSD: 149, email: 'buyer@example.com', createdAt: Date.now(), ...over
 });
 
 async function setup(order, redisInit = {}, worldOpts) {
@@ -46,6 +46,8 @@ test('mint uses the order tier, metadata, quantity, chain and recipient, not the
   assert.doesNotMatch(p.JSONMetaDataURL, /elsewhere/);
   assert.doesNotMatch(p.ImageUrl, /elsewhere/);
   assert.equal(p.SendToAddressAfterMinting, H.BUYER);
+  assert.equal(p.SendToAvatarAfterMintingId, 'av-buyer', 'the avatar of the order email, never the platform avatar');
+  assert.equal(p.MintedByAvatarId, 'av-buyer');
   assert.equal(p.OnChainProvider, 'SolanaOASIS');
   assert.equal(p.NFTStandardType, 'SPL');
 });
