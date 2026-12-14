@@ -96,3 +96,49 @@ test('a refused link sends no mint, returns the order to paid and saves the WEB4
   assert.match(o.lastMintError, /Unauthorized\. You can only manage keys for your own avatar\./);
   assert.equal(await world.redis.get('mintlock:o1'), null, 'the lock is released');
 });
+
+test('no buyer avatar resolved: nothing is minted under the platform avatar, the order goes back to paid with the reason kept', async () => {
+  // No avatar is found for the order email, and the test double refuses registration.
+  setEnv();
+  const world = makeWorld({ buyerAvatarId: null });
+  global.fetch = world.fetch;
+  await put(world, order());
+  const res = await send(world, { orderId: 'o1' });
+  assert.equal(res.code, 500);
+  assert.equal(world.mints.length, 0, 'no mint request, so no mint to the platform avatar');
+  assert.equal(world.links.length, 0, 'nothing is linked');
+  const o = await stored(world);
+  assert.equal(o.status, 'paid');
+  assert.equal(o.used, false);
+  assert.match(o.lastMintError, /no buyer avatar/i);
+  assert.equal(await world.redis.get('mint_count:supporter'), '0', 'the supply place is released');
+  assert.equal(await world.redis.get('mintlock:o1'), null, 'the lock is released');
+});
+
+test('an order without an email is refused before the lock or a supply place is taken', async () => {
+  const world = setup();
+  await put(world, order({ email: null }));
+  const res = await send(world, { orderId: 'o1' });
+  assert.equal(res.code, 400);
+  assert.match(res.body.error, /email/i);
+  assert.equal(world.mints.length, 0);
+  assert.equal(world.links.length, 0);
+  assert.equal(await world.redis.get('mint_count:supporter'), null, 'no supply place was taken');
+  assert.equal(await world.redis.get('mintlock:o1'), null, 'no lock was taken');
+  const o = await stored(world);
+  assert.equal(o.status, 'paid');
+  assert.equal(o.mintStartedAt, undefined);
+});
+
+test('a refused link keeps no full wallet address in the saved reason', async () => {
+  const world = setup();
+  world.linkAnswer = { isError: true, message: `The wallet address ${H.BUYER} is not a valid Solana address.`, statusCode: 200 };
+  world.existing.set(BUYER_EMAIL, { avatarId: 'av-old', username: 'old' });
+  await put(world, order());
+  const res = await send(world, { orderId: 'o1' });
+  assert.equal(res.code, 500);
+  assert.equal(world.mints.length, 0);
+  const o = await stored(world);
+  assert.ok(!o.lastMintError.includes(H.BUYER), 'the wallet is masked in the reason (it is also what the log line shows)');
+  assert.match(o.lastMintError, /not a valid Solana address/);
+});

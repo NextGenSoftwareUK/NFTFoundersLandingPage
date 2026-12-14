@@ -175,7 +175,6 @@ async function handler(req, res) {
     }
     const orderId = body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
-    const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
     const oasis = getOasisClient();
 
     const state = { avatarProvision: { warning: null }, isEarlyBird: false, buyer: {} };
@@ -183,6 +182,9 @@ async function handler(req, res) {
     const out = await mintPaidOrder({
       redis, prefix: P, orderId, retryUnknown,
       deps: {
+        // The NFT goes to the avatar of the order email, never to the platform avatar, so an order without an
+        // email is refused before it takes the lock or a supply place.
+        check: (order) => (String(order.email || '').trim() ? null : 'This order has no email, so it cannot be minted. Please contact support.'),
         prepare: async (order, payload) => {
           await ensurePlatformAuth(oasis);
           payload.CollectionPublicKey = testMode
@@ -222,16 +224,23 @@ async function handler(req, res) {
                 }
               }
             } catch (avatarErr) {
-              console.warn('[oasis] avatar resolution failed (non-fatal):', safeMessage(avatarErr));
+              console.warn('[oasis] avatar resolution failed:', safeMessage(avatarErr));
               state.avatarProvision.warning = `Avatar resolution failed: ${avatarErr?.message || avatarErr}`;
             }
           }
 
           const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
+          // No platform fallback: without the buyer's avatar nothing is minted. The order goes back to paid with
+          // the reason saved, and a later attempt resolves the avatar again.
+          if (!buyerAvatarId) {
+            const err = new Error(`No buyer avatar resolved for the order email, so nothing was minted.${state.avatarProvision.warning ? ` ${state.avatarProvision.warning}` : ''}`);
+            err.recordOnOrder = true;
+            throw err;
+          }
           // The activation record is saved as soon as the avatar exists, before the mint is tried, so that
           // whichever attempt mints the order can send the buyer the link. A failure here stops the attempt
           // (nothing is minted yet) instead of leaving an avatar nobody can activate.
-          if (registration && buyerAvatarId) {
+          if (registration) {
             await storeActivation({
               redis, prefix: P, orderId: order.orderId, email: recipientEmail,
               username: registration.username, avatarId: buyerAvatarId,
@@ -239,10 +248,10 @@ async function handler(req, res) {
             });
           }
           // Before the mint, so a refusal stops the order with nothing minted (see mintPaidOrder).
-          if (buyerAvatarId) await linkBuyerWallet(oasis, { avatarId: buyerAvatarId, wallet: order.wallet });
+          await linkBuyerWallet(oasis, { avatarId: buyerAvatarId, wallet: order.wallet });
           state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
-          payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
-          payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
+          payload.MintedByAvatarId = buyerAvatarId;
+          payload.SendToAvatarAfterMintingId = buyerAvatarId;
           payload.Price = order.priceSOL || 0;
           payload.WaitForNFTToMintInSeconds = MINT_WAIT_SECONDS;
           payload.FreezeMetadata = true;
@@ -268,10 +277,9 @@ async function handler(req, res) {
         orderFields: () => {
           const { buyerAvatarId, createdNewAvatar } = state.buyer;
           return {
-            avatarId: buyerAvatarId || null,
-            avatarCreated: buyerAvatarId ? createdNewAvatar : false,
-            avatarProvisionWarning: buyerAvatarId ? (state.avatarProvision.warning || null)
-              : (state.avatarProvision.warning || 'No buyer avatar resolved — NFT minted under platform account')
+            avatarId: buyerAvatarId,
+            avatarCreated: createdNewAvatar,
+            avatarProvisionWarning: state.avatarProvision.warning || null
           };
         },
 
