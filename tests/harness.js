@@ -38,9 +38,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = false } = {}) {
   const redis = new H.FakeRedis();
-  const world = { redis, mints: [], mails: [], failMints, failStatus, throwMints, failLogin };
+  const world = { redis, mints: [], mails: [], links: [], calls: [], failMints, failStatus, throwMints, failLogin };
   class OASISClient {
     constructor() {
+      // The SDK's raw request: world.linkAnswer replaces the answer of the wallet link, world.links records each link.
+      this.http = {
+        request: async (verb, path, opts = {}) => {
+          world.calls.push('link');
+          world.links.push({ verb, path, body: JSON.parse(JSON.stringify(opts.body || null)), token: opts.token });
+          return world.linkAnswer || { isError: false, result: { walletId: 'w1' }, statusCode: 200 };
+        }
+      };
       this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' } }) };
       this.avatar = {
         getByEmail: async () => ({ statusCode: 404 }),
@@ -49,6 +57,7 @@ function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = fals
       };
       this.nft = {
         mintNftAsync: async (payload) => {
+          world.calls.push('mint');
           world.mints.push(JSON.parse(JSON.stringify(payload)));
           await sleep(10);
           if (world.throwMints > 0) { world.throwMints--; throw new Error('network timeout'); }

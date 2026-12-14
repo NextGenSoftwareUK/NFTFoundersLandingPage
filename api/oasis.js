@@ -122,6 +122,26 @@ async function registerBuyerAvatar(oasis, { email, username, password }) {
 }
 
 
+const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
+
+// Links the order wallet to the buyer's avatar for SolanaOASIS. WEB4 accepts SendToAddressAfterMinting for a
+// mint with a recipient avatar only when the address is one of that avatar's linked wallets. The call is made
+// with the platform (Wizard) session, which may link for any avatar: a new avatar cannot sign in yet, because its
+// email is verified only when the buyer follows the activation link. WEB4 answers a wallet already linked to the
+// same avatar with success, so a returning buyer needs no check here. A refusal throws; it is never worked around.
+// The SDK's keys.linkProviderWalletAddressToAvatarById is not used: the pinned SDK build calls an old route name.
+async function linkBuyerWallet(oasis, { avatarId, wallet }) {
+  const res = await oasis.http.request('POST', 'api/keys/link-provider-wallet-address-to-avatar-by-id', {
+    body: { WalletId: ZERO_GUID, AvatarId: avatarId, ProviderType: 'SolanaOASIS', WalletAddress: wallet }
+  });
+  if (!res || res.isError) {
+    const err = new Error(`Wallet link refused: ${(res && res.message) || 'no answer from OASIS'}`);
+    err.recordOnOrder = true;
+    throw err;
+  }
+}
+
+
 function ownerNotice({ order, tier, isEarlyBird, testMode }) {
   const label = escapeHtml((TIERS[tier] || {}).label || tier || 'Unknown');
   return `
@@ -218,6 +238,8 @@ async function handler(req, res) {
               verificationToken: registration.verificationToken, testMode
             });
           }
+          // Before the mint, so a refusal stops the order with nothing minted (see mintPaidOrder).
+          if (buyerAvatarId) await linkBuyerWallet(oasis, { avatarId: buyerAvatarId, wallet: order.wallet });
           state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
           payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
           payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
