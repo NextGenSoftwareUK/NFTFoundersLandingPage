@@ -123,13 +123,15 @@ async function handleResendConfirmation(req, res) {
 
 const ALLOWED_ORIGINS = new Set([
   "https://oportal.oasisomniverse.one",
-  "https://dev.oportal.oasisomniverse.one"
+  "https://dev.oportal.oasisomniverse.one",
+  ...(TEST_MODE ? ["http://dev.localhost:4173"] : [])
 ]);
 
 function getCorsHeaders(req) {
   const origin = req.headers.origin || '';
   return {
     "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "https://oportal.oasisomniverse.one",
+    "Vary": "Origin",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type"
   };
