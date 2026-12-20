@@ -3,7 +3,10 @@ const { getRedis } = require("../lib/redisClient");
 const { checkSecret, sendRefusal } = require("../lib/adminAuth");
 const { limitRoute } = require("../lib/rateLimit");
 const { maskEmail, safeMessage } = require("../lib/mask");
-const { loadRecord, removeActivation, activationLinkForOrder, orderIdForEmail } = require("../lib/activation");
+const crypto = require('crypto');
+const { createActivationClient, buildActivationUrl } = require("../lib/activation");
+const { sendMail } = require('../lib/mailer');
+const { escapeHtml } = require('../lib/escapeHtml');
 const { CODE_ANSWER_MS } = require("../lib/emailCode");
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -137,116 +140,70 @@ function getCorsHeaders(req) {
   };
 }
 
-// The link in the buyer's email is the only way to activate the avatar. Redeeming it proves the email: the
-// stored verification token verifies it, then the buyer's own password is set. A platform login is used only
-// here, for the holder of an unspent key, and nothing is logged that identifies the key or the password.
+// The emailed key is claimed atomically by WEB4 before the buyer's credentials are changed.
 async function oasisJson(path, init) {
-  const r = await fetch(`${OASIS_API_URL}${path}`, init);
-  const text = await r.text();
-  let data = null;
-  try { data = JSON.parse(text); } catch { data = null; }
+  const r = await fetch(new URL(path, OASIS_API_URL), { ...init, redirect: 'error' });
+  const data = await r.json();
   return { ok: r.ok, status: r.status, data };
 }
-const oasisFailed = (r) => !r.ok || !r.data || r.data.result?.isError || r.data.isError;
+const oasisFailed = r => !r.ok || !r.data || r.data.result?.isError || r.data.isError;
 
 async function handleActivate(req, res) {
   const { email, key, newPassword } = req.body || {};
-  if (typeof email !== 'string' || typeof key !== 'string' || typeof newPassword !== 'string' || !email || !key || !newPassword) {
-    return res.status(400).json({ error: "Missing email, key, or newPassword" });
-  }
-  if (newPassword.length < 8) {
-    return res.status(400).json({ error: "Password must be at least 8 characters" });
+  if (typeof email !== 'string' || typeof key !== 'string' || typeof newPassword !== 'string' ||
+      !email || !key || newPassword.length < 8) {
+    return res.status(400).json({ error: 'Email, activation key, and password of at least 8 characters are required' });
   }
 
   const redisClient = await ensureRedis();
   if (await limitRoute({ redis: redisClient, prefix: P, req, res, route: 'activate', who: [email] })) return;
+  const client = await createActivationClient(TEST_MODE);
+  const claimId = crypto.randomUUID();
+  const record = await client.post('claim', { email, key, claimId });
+  if (!record) return res.status(404).json({ error: 'Activation link has expired or already been used. Request a new link.' });
 
-  const record = await loadRecord(redisClient, P, key);
-  if (!record) {
-    return res.status(404).json({ error: "Activation link has expired or already been used. Please contact support." });
+  const avatarId = record.buyerAvatarId;
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + client.token };
+  try {
+    const verify = await oasisJson('/api/avatar/' + encodeURIComponent(avatarId) + '/verify', { method: 'POST', headers });
+    if (oasisFailed(verify) || verify.data.result?.result !== true)
+      throw new Error('Email verification was not acknowledged');
+  } catch (error) {
+    // No password operation has started. Release eligibility for a new emailed link.
+    await client.post('finish', { email, claimId, activated: false });
+    throw error;
   }
-  if (String(record.email || '').toLowerCase() !== email.toLowerCase().trim()) {
-    return res.status(403).json({ error: "Email does not match activation record" });
-  }
 
-  const { username, verificationToken, avatarId } = record;
-  // A record saved at registration names its order, and its key has only ever been emailed. Older records
-  // (no order) were also handed to the caller in the mint answer, so they still need their stored token.
-  const emailedOnly = !!record.orderId;
-  if (!username || !avatarId || (!verificationToken && !emailedOnly)) {
-    console.error('[activate] incomplete activation record for order', record.orderId);
-    return res.status(500).json({ error: "Incomplete activation record — please contact support" });
-  }
-
-  const testMode = process.env.TEST_MODE === 'true';
-  const wizardUsername = testMode ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE;
-  const wizardPassword = testMode ? process.env.OASIS_AVATAR_PASSWORD_TEST : process.env.OASIS_AVATAR_PASSWORD_LIVE;
-  const json = { "Content-Type": "application/json" };
-
-  const login = await oasisJson('/api/avatar/authenticate', { method: "POST", headers: json, body: JSON.stringify({ username: wizardUsername, password: wizardPassword }) });
-  if (oasisFailed(login)) throw new Error(`platform login failed (${login.status})`);
-  const wizardJwt = login.data?.result?.result?.jwtToken ?? login.data?.result?.jwtToken;
-  if (!wizardJwt) throw new Error('platform login returned no token');
-
-  // The email is proven by the emailed key, so it is verified now. The stored token is used when WEB4 gave
-  // one at registration. WEB4 leaves the token out of its register answer, so the avatar of a record that was
-  // only ever emailed is verified through the platform's own verify route instead; WEB4 refuses the sign-in of
-  // an unverified avatar, so if that fails no password is set and the key is kept for another try.
-  // For an older record, a token that was already used does not stop the buyer from choosing a password.
-  let verified = false;
-  if (verificationToken) {
-    verified = !oasisFailed(await oasisJson(`/api/avatar/verify-email?token=${encodeURIComponent(verificationToken)}`, { method: "GET" }));
-  }
-  if (!verified && emailedOnly) {
-    const platformVerify = await oasisJson(`/api/avatar/${encodeURIComponent(avatarId)}/verify`, {
-      method: "POST",
-      headers: { ...json, "Authorization": `Bearer ${wizardJwt}` }
+  // If the password operation loses its acknowledgement, independently authenticate the exact buyer
+  // before consuming the claim. An uncertain result stays claimed, preventing a concurrent reset.
+  let acknowledged = false;
+  try {
+    const update = await oasisJson('/api/Avatar/update-by-id/' + encodeURIComponent(avatarId), {
+      method: 'POST', headers, body: JSON.stringify({ password: newPassword, confirmPassword: newPassword })
     });
-    verified = !oasisFailed(platformVerify) && platformVerify.data.result?.result !== false;
-    if (!verified) throw new Error(`email verification failed (${platformVerify.status})`);
-  }
-  if (!verified) console.warn('[activate] email verification was not accepted for order', record.orderId);
-
-  const update = await oasisJson(`/api/Avatar/update-by-id/${encodeURIComponent(avatarId)}`, {
-    method: "POST",
-    headers: { ...json, "Authorization": `Bearer ${wizardJwt}` },
-    body: JSON.stringify({ password: newPassword, confirmPassword: newPassword })
+    acknowledged = !oasisFailed(update);
+  } catch {}
+  const auth = await oasisJson('/api/avatar/authenticate', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: record.username, password: newPassword })
   });
-  if (oasisFailed(update)) throw new Error(`password update failed (${update.status})`);
-
-  // Sign the buyer in with the new password for the portal; some OASIS builds accept the email as the username.
-  let freshJwt = null;
-  let avatarObj = null;
-  for (const name of [username, email]) {
-    const auth = await oasisJson('/api/avatar/authenticate', { method: "POST", headers: json, body: JSON.stringify({ username: name, password: newPassword }) });
-    if (auth.data && !auth.data.result?.isError) {
-      freshJwt = auth.data.result?.result?.jwtToken ?? auth.data.result?.jwtToken ?? null;
-      avatarObj = auth.data.result?.result ?? auth.data.result ?? null;
-      if (freshJwt) break;
-    }
+  const avatar = auth.data?.result?.result;
+  const jwt = avatar?.jwtToken;
+  if (oasisFailed(auth) || !jwt || (avatar.id || avatar.avatarId) !== avatarId) {
+    throw new Error(acknowledged ? 'Password confirmation could not be read back' : 'Password operation could not be confirmed');
   }
-
-  // Preserve the stored username so the portal shows the correct identity
-  const portalAvatar = (avatarObj && freshJwt)
-    ? { ...avatarObj, jwtToken: freshJwt, username: username || avatarObj.username || avatarObj.UserName }
-    : null;
-
-  await removeActivation({ redis: redisClient, prefix: P, key, record });
-  return res.status(200).json({ success: true, avatar: portalAvatar });
+  await client.post('finish', { email, claimId, activated: true });
+  return res.status(200).json({ success: true, avatar: { ...avatar, username: record.username } });
 }
 
-// Sends the activation link again, and nothing else: no avatar is changed and no platform login is used.
-// The link goes only to the email stored on a minted order whose avatar is still waiting. Every answer is the
-// same, and is sent no sooner than CODE_ANSWER_MS after the request passed the limits, whether or not a link
-// was emailed (sending takes a few hundred milliseconds) and whether or not sending worked, so neither its
-// content nor its timing shows which addresses have a waiting avatar. now() and wait(ms) are the clock and
-// the pause (replaced in tests).
+// Always return the same public response. A durable issued record can be reissued after its original link expires.
 async function handleResendActivation(req, res, { now = Date.now, wait = pause } = {}) {
   const { email } = req.body || {};
-  if (typeof email !== 'string' || !email.includes('@') || email.length > 254) return res.status(400).json({ error: "Missing email" });
-
+  if (typeof email !== 'string' || !email.includes('@') || email.length > 254)
+    return res.status(400).json({ error: 'Missing email' });
+  const to = email.trim().toLowerCase();
   const redisClient = await ensureRedis();
-  if (await limitRoute({ redis: redisClient, prefix: P, req, res, route: 'resendActivation', who: [email], now })) return;
+  if (await limitRoute({ redis: redisClient, prefix: P, req, res, route: 'resendActivation', who: [to], now })) return;
 
   const started = now();
   const done = async () => {
@@ -254,21 +211,28 @@ async function handleResendActivation(req, res, { now = Date.now, wait = pause }
     if (left > 0) await wait(left);
     return res.status(200).json({ success: true });
   };
-  const orderId = await orderIdForEmail({ redis: redisClient, prefix: P, email });
-  if (!orderId) return done();
-  const raw = await redisClient.get(`${P}order:${orderId}`);
-  let order = null;
-  try { order = raw ? JSON.parse(raw) : null; } catch { order = null; }
-  if (!order || order.status !== 'minted' || String(order.email || '').toLowerCase() !== email.toLowerCase().trim()) return done();
-  if (!(await activationLinkForOrder({ redis: redisClient, prefix: P, order, testMode: TEST_MODE }))) return done();
 
   try {
-    await sendOrderConfirmation({
-      redis: redisClient, prefix: P, order, testMode: TEST_MODE,
-      send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
+    const client = await createActivationClient(TEST_MODE);
+    const pending = await client.post('read', { email: to });
+    if (!pending || !['registered', 'issued', 'minted'].includes(pending.state)) return done();
+    let confirmMinted = false;
+    if (pending.state === 'registered') {
+      // Initial issuance may have failed after a successful mint. Confirm the existing paid order before issuing.
+      const raw = await redisClient.get(P + 'order:' + pending.orderId);
+      const order = raw ? JSON.parse(raw) : null;
+      if (!order || order.status !== 'minted' || String(order.email || '').trim().toLowerCase() !== to) return done();
+      confirmMinted = true;
+    }
+    const key = await client.post('issue', { email: to, orderId: pending.orderId, confirmMinted });
+    const activationUrl = buildActivationUrl({ email: to, key, testMode: TEST_MODE });
+    await sendMail({
+      to, subject: 'Activate your OASIS Avatar',
+      html: '<p>Your replacement activation link expires in 30 days.</p><p><a href="' +
+        escapeHtml(activationUrl) + '">Activate your OASIS Avatar</a></p>'
     });
-  } catch (e) {
-    console.warn('[resend-activation] link not sent:', safeMessage(e));
+  } catch (error) {
+    console.warn('[resend-activation] link not sent:', safeMessage(error));
   }
   return done();
 }

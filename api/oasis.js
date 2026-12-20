@@ -7,7 +7,7 @@ const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
 const { safeMessage } = require("../lib/mask");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
-const { storeActivation, activationKeyForOrder } = require("../lib/activation");
+const { storeActivation, hasActivationForOrder } = require("../lib/activation");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -182,7 +182,7 @@ async function handler(req, res) {
               buyerAvatar = await lookupAvatarByEmail(oasis, recipientEmail);
               if (buyerAvatar) {
                 // An earlier attempt for this order may have registered it; its link is already saved.
-                createdNewAvatar = !!(await activationKeyForOrder(redis, P, order.orderId));
+                createdNewAvatar = await hasActivationForOrder({ orderId: order.orderId, email: recipientEmail, testMode });
               } else {
                 createdNewAvatar = true;
                 const baseUsername = usernameFromEmail(recipientEmail);
@@ -193,7 +193,7 @@ async function handler(req, res) {
                   try {
                     const reg = await registerBuyerAvatar(oasis, { email: recipientEmail, username, password });
                     buyerAvatar = reg.avatar;
-                    registration = { username, verificationToken: reg.verificationToken };
+                    registration = { username };
                     break;
                   } catch (regErr) {
                     if (regErr.alreadyExists) break;
@@ -213,9 +213,8 @@ async function handler(req, res) {
           // (nothing is minted yet) instead of leaving an avatar nobody can activate.
           if (registration && buyerAvatarId) {
             await storeActivation({
-              redis, prefix: P, orderId: order.orderId, email: recipientEmail,
-              username: registration.username, avatarId: buyerAvatarId,
-              verificationToken: registration.verificationToken, testMode
+              orderId: order.orderId, email: recipientEmail,
+              username: registration.username, avatarId: buyerAvatarId, testMode
             });
           }
           state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
