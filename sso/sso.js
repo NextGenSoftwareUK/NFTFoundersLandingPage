@@ -13,5 +13,5 @@ export async function complete() {
 export function mount(slot) {
   const who = currentAvatar();
   if (who) { slot.textContent = ''; const a = document.createElement('span'); a.textContent = 'Signed in as ' + who.name + ' · '; const o = document.createElement('a'); o.href = '#'; o.textContent = 'Sign out'; o.onclick = e => { e.preventDefault(); signOut(); mount(slot); }; slot.append(a, o); return; }
-  defineSigninButton(); const b = document.createElement('oasis-signin-button'); b.setAttribute('client-id', SSO.clientId); b.setAttribute('redirect-uri', SSO.redirectUri); b.setAttribute('size', 'small'); b.setAttribute('variant', 'outline'); b.id = 'oasisSso'; slot.replaceChildren(b);
+  defineSigninButton(); const b = document.createElement('oasis-signin-button'); b.setAttribute('client-id', SSO.clientId); b.setAttribute('redirect-uri', SSO.redirectUri); b.setAttribute('scope', SSO.scope); b.setAttribute('size', 'small'); b.setAttribute('variant', 'outline'); b.id = 'oasisSso'; slot.replaceChildren(b);
 }
