@@ -1,0 +1,7 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signing you in – OASIS Founders</title><meta name="robots" content="noindex"></head>
+<body style="font:16px/1.5 system-ui;background:#0b1020;color:#e8ecf5;display:grid;place-items:center;min-height:100vh;margin:0">
+<main style="max-width:420px;padding:24px"><h1 style="font-size:22px">Signing you in with OASIS…</h1><p id="msg" role="status" aria-live="polite">Finishing sign-in with your OASIS avatar…</p><p><a id="back" href="/" hidden style="color:#8fb4ff">Back to the Founders site</a></p></main>
+<script type="module">
+import { complete } from '/sso/sso.js';
+try { await complete(); location.replace('/'); } catch (e) { document.getElementById('msg').textContent = e.message || 'Sign-in failed.'; document.getElementById('back').hidden = false; }
+</script></body></html>
