@@ -1,3 +1,4 @@
+process.env.SALES_PAUSED = 'false'; // these tests cover the open shop
 // Emailed codes (gift claims and discounts): no answer, and no sequence of answers, shows whether an address
 // has a gift or a discount. The real api handler runs with stubbed redis and fetch (see harness.js).
 const test = require('node:test');

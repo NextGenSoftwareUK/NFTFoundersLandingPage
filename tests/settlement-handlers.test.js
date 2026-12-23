@@ -1,3 +1,4 @@
+process.env.SALES_PAUSED = 'false'; // these tests cover the open shop
 // Handler-level settlement checks.
 //
 // The real api handlers are loaded with in-memory stand-ins for Redis, Stripe and the
