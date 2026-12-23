@@ -111,6 +111,7 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
         async signTransaction(tx) { w.signed.push(tx); return { serialize: () => tx }; }
       }
     },
+    loadWalletLibrary: async () => {},
     solanaWeb3: { Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction, LAMPORTS_PER_SOL: 1e9 },
     fetch: async (url, init) => {
       const body = JSON.parse(init.body);
