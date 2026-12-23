@@ -20,7 +20,7 @@ const EMAIL = 'friend@example.com';
 const ADMIN = 'admin-secret';
 const paidOrder = (over = {}) => ({
   orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false,
-  wallet: H.BUYER, priceUSD: 149, email: null, createdAt: Date.now(), ...over
+  wallet: H.BUYER, priceUSD: 149, email: 'buyer@example.test', createdAt: Date.now(), ...over
 });
 const readOrder = async (world, id = 'o1', prefix = '') => JSON.parse(await world.redis.get(`${prefix}order:${id}`));
 const { MINT_LOCK_TTL_SECONDS } = require(path.join(ROOT, 'lib', 'mint.js'));
@@ -305,6 +305,8 @@ test('admin mark-minted sends the buyer the confirmation from the order template
 test('admin mark-minted without a buyer email sends nothing, and a failed send still closes the order', async () => {
   const none = await unknownOrder();
   await elapse(none.world);
+  // Orders from before an email was required can still be closed.
+  await none.world.redis.set('order:o1', JSON.stringify({ ...await readOrder(none.world), email: null }));
   const quiet = await call(none.config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' });
   assert.equal(quiet.code, 200);
   assert.equal(quiet.body.confirmation, 'no-email');

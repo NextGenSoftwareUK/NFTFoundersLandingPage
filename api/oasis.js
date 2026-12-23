@@ -5,6 +5,7 @@ const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
+const { safeMessage } = require("../lib/mask");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -148,6 +149,27 @@ function buildActivationUrl({ email, activationKey }) {
   return url.toString();
 }
 
+const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
+
+// Links the order wallet to the buyer's avatar. WEB4 mints to a recipient avatar only when the address is one of
+// that avatar's linked wallets. The platform (Wizard) session links it, because a new avatar cannot sign in yet.
+// WEB4 answers a wallet already linked to the same avatar with success. A refusal stops the order.
+// The SDK's generic request is used: its named method calls an old route.
+async function linkBuyerWallet(oasis, { avatarId, wallet }) {
+  const res = await oasis.http.request('POST', 'api/keys/link-provider-wallet-address-to-avatar-by-id', {
+    body: { WalletId: ZERO_GUID, AvatarId: avatarId, ProviderType: 'SolanaOASIS', WalletAddress: wallet }
+  });
+  if (!res || res.isError) {
+    throw nothingMinted(`Your wallet could not be linked to your OASIS avatar, so nothing was minted. Your payment is safe; please contact support. ${(res && res.message) || 'No answer from OASIS.'}`);
+  }
+}
+
+function nothingMinted(message) {
+  const error = new Error(safeMessage(message));
+  error.recordOnOrder = true;
+  return error;
+}
+
 function ownerNotice({ order, tier, isEarlyBird, testMode }) {
   const label = escapeHtml((TIERS[tier] || {}).label || tier || 'Unknown');
   return `
@@ -179,7 +201,6 @@ async function handler(req, res) {
     const redis = await getRedis();
     const orderId = body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
-    const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
     const oasis = getOasisClient();
 
     const state = { avatarProvision: { createdNewAvatar: false, avatarId: null, activationUrl: null, activationKey: null, warning: null }, isEarlyBird: false, buyer: {} };
@@ -187,6 +208,8 @@ async function handler(req, res) {
     const out = await mintPaidOrder({
       redis, prefix: P, orderId, retryUnknown,
       deps: {
+        // The NFT goes to the avatar of the order email, never to the platform avatar.
+        check: (order) => (String(order.email || '').trim() ? null : 'This order has no email, so it cannot be minted. Please contact support.'),
         prepare: async (order, payload) => {
           await ensurePlatformAuth(oasis);
           payload.CollectionPublicKey = testMode
@@ -200,7 +223,7 @@ async function handler(req, res) {
           let tempPassword = null;
           let verificationToken = null;
 
-          if (recipientEmail) {
+          {
             try {
               buyerAvatar = await lookupAvatarByEmail(oasis, recipientEmail);
               if (!buyerAvatar) {
@@ -233,9 +256,25 @@ async function handler(req, res) {
           }
 
           const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
-          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken };
-          payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
-          payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
+          if (!buyerAvatarId) {
+            throw nothingMinted(`We could not find or create your OASIS avatar, so nothing was minted. Your payment is safe; please contact support. ${state.avatarProvision.warning || ''}`);
+          }
+          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
+          // Saved as soon as the avatar exists: a later attempt finds the avatar and could not make this again.
+          // It is kept on the order, so whichever attempt mints sends the buyer the activation link.
+          if (createdNewAvatar) {
+            const activationKey = crypto.randomUUID();
+            const activationUrl = buildActivationUrl({ email: recipientEmail, activationKey });
+            await storeActivationRecord({
+              redis, email: recipientEmail, username: buyerAvatar.username || null, activationKey,
+              avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
+            });
+            order.avatarActivationKey = activationKey;
+            order.avatarActivationUrl = activationUrl;
+          }
+          await linkBuyerWallet(oasis, { avatarId: buyerAvatarId, wallet: order.wallet });
+          payload.MintedByAvatarId = buyerAvatarId;
+          payload.SendToAvatarAfterMintingId = buyerAvatarId;
           payload.Price = order.priceSOL || 0;
           payload.WaitForNFTToMintInSeconds = MINT_WAIT_SECONDS;
           payload.FreezeMetadata = true;
@@ -261,33 +300,19 @@ async function handler(req, res) {
         orderFields: () => {
           const { buyerAvatarId, createdNewAvatar } = state.buyer;
           return {
-            avatarId: buyerAvatarId || null,
-            avatarCreated: buyerAvatarId ? createdNewAvatar : false,
-            avatarProvisionWarning: buyerAvatarId ? (state.avatarProvision.warning || null)
-              : (state.avatarProvision.warning || 'No buyer avatar resolved — NFT minted under platform account')
+            avatarId: buyerAvatarId,
+            avatarCreated: createdNewAvatar,
+            avatarProvisionWarning: state.avatarProvision.warning || null
           };
         },
 
         afterMint: async (order) => {
-          const { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken } = state.buyer;
+          const { buyerAvatarId, createdNewAvatar } = state.buyer;
           const ap = state.avatarProvision;
-          if (buyerAvatarId) {
-            ap.avatarId = buyerAvatarId;
-            ap.createdNewAvatar = createdNewAvatar;
-            if (createdNewAvatar && buyerAvatar) {
-              const activationKey = crypto.randomUUID();
-              const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
-              await storeActivationRecord({
-                redis, email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
-                avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
-              });
-              ap.activationKey = activationKey;
-              ap.activationUrl = activationUrl;
-              order.avatarActivationKey = activationKey;
-              order.avatarActivationUrl = activationUrl;
-              await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order));
-            }
-          }
+          ap.avatarId = buyerAvatarId;
+          ap.createdNewAvatar = createdNewAvatar;
+          ap.activationKey = order.avatarActivationKey || null;
+          ap.activationUrl = order.avatarActivationUrl || null;
 
           const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
           if (notifyTo.length) {

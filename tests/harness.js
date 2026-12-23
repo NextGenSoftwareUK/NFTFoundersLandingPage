@@ -38,13 +38,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = false } = {}) {
   const redis = new H.FakeRedis();
-  const world = { redis, mints: [], mails: [], failMints, failStatus, throwMints, failLogin };
+  const world = { redis, mints: [], mails: [], links: [], failMints, failStatus, throwMints, failLogin };
   class OASISClient {
     constructor() {
+      this.http = { request: async (method, url, options) => {
+        world.links.push({ method, url, body: options.body });
+        return world.refuseLink ? { isError: true, message: world.refuseLink } : { isError: false };
+      } };
       this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' } }) };
       this.avatar = {
-        getByEmail: async () => ({ statusCode: 404 }),
-        register: async () => ({ isError: true, message: 'registration disabled in tests' }),
+        getByEmail: async () => (world.noAvatar ? { statusCode: 404 } : { result: { avatarId: 'buyer-avatar', username: 'buyer' } }),
+        register: async () => (world.canRegister ? { result: { avatarId: 'new-avatar', username: 'newbuyer' } } : { isError: true, message: 'registration disabled in tests' }),
         verifyEmail: async () => ({ isError: false })
       };
       this.nft = {

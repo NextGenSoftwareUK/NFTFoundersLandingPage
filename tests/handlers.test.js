@@ -10,7 +10,7 @@ test.afterEach(() => { global.fetch = realFetch; });
 
 const paidOrder = (over = {}) => ({
   orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false,
-  wallet: H.BUYER, priceUSD: 149, createdAt: Date.now(), ...over
+  wallet: H.BUYER, email: 'buyer@example.test', priceUSD: 149, createdAt: Date.now(), ...over
 });
 
 async function setup(order, redisInit = {}, worldOpts) {
