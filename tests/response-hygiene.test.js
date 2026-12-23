@@ -30,7 +30,7 @@ function setup(nft) {
   };
   return world;
 }
-const paid = { orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false, wallet: H.BUYER, priceUSD: 149, createdAt: Date.now() };
+const paid = { orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false, wallet: H.BUYER, email: 'buyer@example.com', priceUSD: 149, createdAt: Date.now() };
 
 test('a refused mint answers with fixed text, not the provider message', async () => {
   const world = setup(async () => ({ isError: true, message: DETAIL, statusCode: 400 }));
@@ -74,4 +74,5 @@ test('a log line masks the addresses in a provider message', async () => {
   assert.ok(!safeMessage(new Error('Email buyer@example.com is already in use')).includes('buyer@example.com'));
   assert.equal(maskEmail('buyer@example.com'), 'b***@example.com');
   assert.ok(!maskWallet(H.BUYER).includes(H.BUYER));
+  assert.ok(!safeMessage(new Error(`The recipient address ${H.BUYER} is not linked`)).includes(H.BUYER));
 });
