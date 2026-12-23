@@ -83,11 +83,11 @@ test('create-sol-order limits one address and one wallet', async () => {
   const { world, deps } = await setup();
   const handler = world.handler('api/create-sol-order.js').createHandler({ ...deps, env: { TREASURY_WALLET_SOL: H.TREASURY } });
   const byIp = [];
-  for (let i = 0; i < 23; i++) byIp.push((await send(handler, { tier: 'supporter', wallet: wallet(i) })).code);
+  for (let i = 0; i < 23; i++) byIp.push((await send(handler, { tier: 'supporter', wallet: wallet(i), email: `ip${i}@example.test` })).code);
   assert.equal(byIp.filter((c) => c === 200).length, 20);
   assert.ok(byIp.slice(20).every((c) => c === 429));
   const byWallet = [];
-  for (let i = 0; i < 12; i++) byWallet.push((await send(handler, { tier: 'supporter', wallet: wallet(50) }, { 'x-real-ip': `192.0.2.${i}` })).code);
+  for (let i = 0; i < 12; i++) byWallet.push((await send(handler, { tier: 'supporter', wallet: wallet(50), email: `w${i}@example.test` }, { 'x-real-ip': `192.0.2.${i}` })).code);
   assert.equal(byWallet.filter((c) => c === 200).length, 10);
   assert.equal(byWallet[11], 429);
 });
