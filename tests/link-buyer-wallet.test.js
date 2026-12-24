@@ -78,7 +78,7 @@ test('an order without an email is refused before anything is taken', async () =
 test('a paid order stuck after a refused mint is linked and minted by the admin retry', async () => {
   const { world, oasis } = await setup({ status: 'mint_unknown', mintUnknownAt: Date.now() - 3600e3, mintStartedAt: Date.now() - 3600e3 });
   setEnv({ ADMIN_PASSWORD: 'admin-test' });
-  const res = await call(oasis, { orderId: 'o1', action: 'retry-mint', password: 'admin-test' });
+  const res = await call(oasis, { orderId: 'o1', action: 'retry-mint', password: 'admin-test', walletChecked: true });
   assert.equal(res.code, 200);
   assert.equal(world.links.length, 1);
   assert.equal(world.mints.length, 1);

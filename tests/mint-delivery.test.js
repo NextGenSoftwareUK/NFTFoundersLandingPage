@@ -55,7 +55,7 @@ test('an NFT that was made but not sent is never reported as delivered, and is n
     await world.redis.del('mintlock:o1');
     for (const k of ['mintUnknownAt', 'mintStartedAt']) order[k] -= (MINT_LOCK_TTL_SECONDS + 1) * 1000;
     await world.redis.set('order:o1', JSON.stringify(order));
-    const retry = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+    const retry = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
     assert.equal(retry.code, 409);
     assert.match(retry.body.error, /already exists/);
     assert.equal((await call(config, { action: 'delete-order', password: ADMIN, orderId: 'o1', place: 'release' })).code, 409);

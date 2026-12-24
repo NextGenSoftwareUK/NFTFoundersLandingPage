@@ -50,7 +50,7 @@
     }).join('') + expiryTag;
   }
 
-  function renderOrderRows(orders, fmt, now) {
+  function renderOrderRows(orders, fmt, now, cluster) {
     if (now === undefined) now = Date.now();
     if (!orders.length) return '<tr class="empty-row"><td colspan="9">No orders found in Redis</td></tr>';
     return orders.map(o => {
@@ -77,6 +77,11 @@
       const decision = o.status === 'mint_unknown' || o.status === 'minting';
       // OASIS may still finish the last mint request until retryAfter; the server refuses a retry before then.
       const waitUntil = decision && Number(o.retryAfter) > now ? Number(o.retryAfter) : null;
+      const walletUrl = `https://solscan.io/account/${encodeURIComponent(o.wallet || '')}${cluster === 'devnet' ? '?cluster=devnet' : ''}`;
+      // A retry is sent only after the admin ticks that the buyer's wallet was checked.
+      const walletCheck = decision && !o.mintTx
+        ? `<div class="detail-warn">Buyer wallet: <code>${cell(o.wallet)}</code>${o.wallet ? ` · <a href="${escapeHtml(walletUrl)}" target="_blank" rel="noopener">View on Solscan</a>` : ''}<br><label><input type="checkbox" id="retry-checked-${id}"> I checked this wallet and the NFT for this order is not in it.</label><div id="retry-status-${id}" role="status"></div></div>`
+        : '';
       return `
         <tr class="order-row" data-action="toggle-detail" data-id="${id}">
           <td><span class="chevron" id="chevron-${id}">▶</span></td>
@@ -100,6 +105,7 @@
               ${decision && o.mintTx ? `<div class="detail-warn">⚠ The NFT was made but its delivery to the buyer was not confirmed. Check the buyer's wallet; if it is not there, send it, then mark the order minted.</div>` : ''}
               ${decision && !o.mintTx ? `<div class="detail-warn">⚠ The mint request was sent but its result is not known. Check both the buyer's wallet and the OASIS minting wallet on chain. If the NFT is with the buyer, mark the order minted. If it is in the OASIS wallet, or the reason says it was minted, send it to the buyer and do not retry. Retry only when neither wallet holds it.</div>` : ''}
               ${waitUntil ? `<div class="detail-warn">⏳ Wait until ${escapeHtml(fmt(waitUntil))} before you decide: OASIS may still finish the last mint request until then.</div>` : ''}
+              ${walletCheck}
               <div style="margin-top:14px;text-align:right;">
                 ${decision ? `<button data-action="mark-minted" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(0,204,68,.1);border:1px solid rgba(0,204,68,.3);color:#00cc44;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✓ MARK MINTED</button>${o.mintTx ? '' : `<button data-action="retry-mint" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(240,165,0,.1);border:1px solid rgba(240,165,0,.3);color:#f0a500;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">↻ RETRY MINT</button>`}` : ''}
                 ${o.status === 'paid' ? `<button data-action="mint-paid" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(240,165,0,.1);border:1px solid rgba(240,165,0,.3);color:#f0a500;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">↻ MINT NOW</button>` : ''}
