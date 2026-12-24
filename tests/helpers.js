@@ -101,13 +101,13 @@ async function putOrder(redis, order, prefix = '') {
 }
 
 const solOrder = (over = {}) => ({
-  type: 'sol', orderId: 'o1', wallet: BUYER, treasury: TREASURY, tier: 'supporter',
+  type: 'sol', orderId: 'o1', wallet: BUYER, email: 'buyer@example.test', treasury: TREASURY, tier: 'supporter',
   priceUSD: 149, priceSOL: 1, lamports: 1_000_000_000, status: 'pending', used: false,
   createdAt: Date.now(), ...over
 });
 
 const cardOrder = (over = {}) => ({
-  type: 'card', orderId: 'c1', wallet: BUYER, tier: 'supporter', priceUSD: 149,
+  type: 'card', orderId: 'c1', wallet: BUYER, email: 'buyer@example.test', tier: 'supporter', priceUSD: 149,
   amountCents: 14900, currency: 'usd', paymentIntentId: 'pi_1', priceSOL: null,
   status: 'pending', used: false, createdAt: Date.now(), ...over
 });

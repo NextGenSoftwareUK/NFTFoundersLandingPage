@@ -1,4 +1,5 @@
 const { SALES_PAUSED } = require('../lib/sales');
+const { mintAccountReady } = require('../lib/mintAccount');
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
 const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
@@ -222,7 +223,7 @@ module.exports = async function handler(req, res) {
 
   res.status(200).json({
     testMode: TEST_MODE,
-    mintOpen: !SALES_PAUSED && process.env.MINT_OPEN === 'true',
+    mintOpen: !SALES_PAUSED && process.env.MINT_OPEN === 'true' && await mintAccountReady(),
     stripePk: TEST_MODE ? process.env.STRIPE_PK_TEST : process.env.STRIPE_PK_LIVE,
     solAddr: process.env.TREASURY_WALLET_SOL,
     oasis: {

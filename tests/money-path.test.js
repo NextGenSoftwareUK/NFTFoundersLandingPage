@@ -20,7 +20,7 @@ const EMAIL = 'friend@example.com';
 const ADMIN = 'admin-secret';
 const paidOrder = (over = {}) => ({
   orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false,
-  wallet: H.BUYER, priceUSD: 149, email: null, createdAt: Date.now(), ...over
+  wallet: H.BUYER, priceUSD: 149, email: 'buyer@example.test', createdAt: Date.now(), ...over
 });
 const readOrder = async (world, id = 'o1', prefix = '') => JSON.parse(await world.redis.get(`${prefix}order:${id}`));
 const { MINT_LOCK_TTL_SECONDS } = require(path.join(ROOT, 'lib', 'mint.js'));
@@ -142,14 +142,37 @@ test('the payment check answers paid for an order already minted with that payme
   assert.equal(cardAgain.body.alreadyPaid, true);
 });
 
-test('a clear refusal (4xx) releases the place and the order can be retried', async () => {
-  const { world, oasis } = await setup(paidOrder(), makeWorld({ failMints: 1, failStatus: 400 }));
-  const first = await call(oasis, { orderId: 'o1' });
-  assert.equal(first.code, 500);
-  assert.equal((await readOrder(world)).status, 'paid');
-  assert.ok(['0', null].includes(await world.redis.get('mint_count:supporter')));
-  assert.equal((await call(oasis, { orderId: 'o1' })).code, 200);
-});
+for (const [label, failStatus, failRaw] of [
+  ['sign-in', 401], ['permission', 403], ['rate limit', 429],
+  ['request validation', 400, { status: 400, errors: { Title: ['Required'] } }]
+]) {
+  test(`a ${label} refusal releases the place and the order can be retried`, async () => {
+    const world0 = makeWorld({ failMints: 1, failStatus });
+    world0.failRaw = failRaw;
+    const { world, oasis } = await setup(paidOrder(), world0);
+    const first = await call(oasis, { orderId: 'o1' });
+    assert.equal(first.code, 500);
+    assert.equal((await readOrder(world)).status, 'paid');
+    assert.ok(['0', null].includes(await world.redis.get('mint_count:supporter')));
+    assert.equal((await call(oasis, { orderId: 'o1' })).code, 200);
+  });
+}
+
+// OASIS answers 400 or 404 for some errors raised while it handles a request, which may be after the mint was sent.
+for (const [label, failStatus, failRaw] of [
+  ['an OASIS error result with status 400', 400, { isError: true, message: 'Invalid signature' }],
+  ['a 400 with no body', 400, null],
+  ['a 404', 404], ['a 409', 409], ['a 200 error result', 200]
+]) {
+  test(`${label} keeps the place and marks the order mint_unknown`, async () => {
+    const world0 = makeWorld({ failMints: 1, failStatus });
+    world0.failRaw = failRaw;
+    const { world, oasis } = await setup(paidOrder(), world0);
+    await call(oasis, { orderId: 'o1' });
+    assert.equal((await readOrder(world)).status, 'mint_unknown');
+    assert.equal(await world.redis.get('mint_count:supporter'), '1');
+  });
+}
 
 test('a failure before the request is sent releases the place and the order', async () => {
   const { world, oasis } = await setup(paidOrder(), makeWorld({ failLogin: true }));
@@ -305,6 +328,8 @@ test('admin mark-minted sends the buyer the confirmation from the order template
 test('admin mark-minted without a buyer email sends nothing, and a failed send still closes the order', async () => {
   const none = await unknownOrder();
   await elapse(none.world);
+  // Orders from before an email was required can still be closed.
+  await none.world.redis.set('order:o1', JSON.stringify({ ...await readOrder(none.world), email: null }));
   const quiet = await call(none.config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' });
   assert.equal(quiet.code, 200);
   assert.equal(quiet.body.confirmation, 'no-email');

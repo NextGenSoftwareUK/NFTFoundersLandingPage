@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { getRedis } = require('../lib/redisClient');
-const { SALES_PAUSED, refuseWhenPaused } = require('../lib/sales');
+const { SALES_PAUSED, refuseWhenPaused, refuseWhenCannotMint } = require('../lib/sales');
+const { mintAccountReady } = require('../lib/mintAccount');
 const { keyPrefix } = require('../lib/serverConfig');
 const { createSolOrder } = require('../lib/orders');
 
@@ -12,6 +13,7 @@ function createHandler(deps = {}) {
   return async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).end();
     if (refuseWhenPaused(deps.salesPaused, res)) return;
+    if (await refuseWhenCannotMint(deps.mintReady, res)) return;
     try {
       const redis = await redisFor();
       const out = await createSolOrder({
@@ -30,5 +32,5 @@ function createHandler(deps = {}) {
   };
 }
 
-module.exports = createHandler({ salesPaused: SALES_PAUSED });
+module.exports = createHandler({ salesPaused: SALES_PAUSED, mintReady: mintAccountReady });
 module.exports.createHandler = createHandler;

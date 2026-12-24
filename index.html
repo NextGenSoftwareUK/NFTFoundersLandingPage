@@ -2192,7 +2192,7 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
   let MINT_OPEN = false;
   let evmAddress = null;
   let giftOverridePrice = null; // null = no override, 0 = free, >0 = custom USD price
-  let _fiatSession = null; // { clientSecret, orderId, tier, wallet, email, paymentIntentId } — reused across retries; once paid it is also kept in sessionStorage
+  let _fiatSession = null; // { clientSecret, orderId, tier, wallet, email, paymentIntentId } — reused across retries; once paid it is also kept in localStorage
   let discountState = null; // { email, tier, code, priceUSD } once the emailed discount code is accepted
 
   async function loadConfig() {
@@ -2343,7 +2343,8 @@ function initStripe() {
 
 // ── MODAL OPEN/CLOSE ──
 function openModal(tier) {
-  if (!MINT_OPEN) {
+  // A buyer who has already paid can always come back to finish, even while new orders are closed.
+  if (!MINT_OPEN && !loadFiatSession() && !loadSolPayment()?.signature) {
     const modal = document.getElementById('comingSoonModal');
     modal.style.display = 'flex';
     document.body.style.overflow = 'hidden';
@@ -2882,7 +2883,7 @@ const FIAT_PAYMENT_KEY = 'oasis_card_payment';
 
 function loadFiatSession() {
   try {
-    const p = JSON.parse(sessionStorage.getItem(FIAT_PAYMENT_KEY) || 'null');
+    const p = JSON.parse(localStorage.getItem(FIAT_PAYMENT_KEY) || 'null');
     return p && p.orderId && p.paymentIntentId ? p : null;
   } catch (e) {
     return null;
@@ -2890,13 +2891,13 @@ function loadFiatSession() {
 }
 
 function saveFiatSession(s) {
-  sessionStorage.setItem(FIAT_PAYMENT_KEY, JSON.stringify({
+  localStorage.setItem(FIAT_PAYMENT_KEY, JSON.stringify({
     orderId: s.orderId, paymentIntentId: s.paymentIntentId, tier: s.tier, wallet: s.wallet, email: s.email
   }));
 }
 
 function clearFiatSession() {
-  sessionStorage.removeItem(FIAT_PAYMENT_KEY);
+  localStorage.removeItem(FIAT_PAYMENT_KEY);
   _fiatSession = null;
 }
 
@@ -3005,6 +3006,12 @@ async function handleFiatPayment() {
       body: JSON.stringify({ paymentIntentId: session.paymentIntentId, orderId: fiatOrderId })
     });
     const verified = await verify.json().catch(() => ({}));
+    if (verify.status === 404) {
+      // The shop has closed this order (for example after a refund), so the saved payment ends here.
+      clearFiatSession();
+      errEl.textContent = `This order is closed. If you were charged, contact support before paying again. Payment reference: ${session.paymentIntentId}`;
+      return;
+    }
     if (!verify.ok || verified.success !== true) {
       errEl.textContent = (verified && verified.error) || 'The payment check did not finish. Click again to retry; you will not be charged again.';
       return;
@@ -3248,16 +3255,23 @@ async function connectOasisPhantom() {
 }
 
 // ── SOL CHECKOUT ──
-// The order and the payment signature are kept in sessionStorage until the mint succeeds.
+// A signed payment is kept in localStorage, before it is sent, until the mint succeeds: closing the tab loses nothing and
+// every tab sees it. An order nobody has signed for stays in its own tab (sessionStorage).
 const SOL_PAYMENT_KEY = 'oasis_sol_payment';
 const SOL_UNPAID_ORDER_MS = 10 * 60 * 1000; // an unpaid order is reused well inside its 15-minute payment window
 const SOL_VERIFY_INTERVAL_MS = 3000;
 const SOL_VERIFY_ATTEMPTS = 30; // about 90 seconds
+const SOL_FAILED_SEND_ATTEMPTS = 5; // a payment whose send failed has usually not arrived
+const SOL_CLOSED_KEY = 'oasis_sol_closed_orders'; // finished order ids, so a copied tab never pays one again
 
 function loadSolPayment() {
   try {
-    const p = JSON.parse(sessionStorage.getItem(SOL_PAYMENT_KEY) || 'null');
+    const p = JSON.parse(localStorage.getItem(SOL_PAYMENT_KEY) || sessionStorage.getItem(SOL_PAYMENT_KEY) || 'null');
     if (!p || !p.orderId) return null;
+    if (!p.signature && closedSolOrders().includes(p.orderId)) {
+      sessionStorage.removeItem(SOL_PAYMENT_KEY);
+      return null;
+    }
     if (!p.signature && Date.now() - p.createdAt > SOL_UNPAID_ORDER_MS) {
       clearSolPayment();
       return null;
@@ -3269,11 +3283,48 @@ function loadSolPayment() {
 }
 
 function saveSolPayment(p) {
-  sessionStorage.setItem(SOL_PAYMENT_KEY, JSON.stringify(p));
+  // An unsigned order never touches localStorage, where another tab may hold a signed payment.
+  (p.signature ? localStorage : sessionStorage).setItem(SOL_PAYMENT_KEY, JSON.stringify(p));
+  if (p.signature) sessionStorage.removeItem(SOL_PAYMENT_KEY);
 }
 
+// Forgets an unsigned order of this tab.
 function clearSolPayment() {
   sessionStorage.removeItem(SOL_PAYMENT_KEY);
+}
+
+// Forgets a signed payment, unless another tab has stored a newer one meanwhile. True when it was still this one.
+function forgetSignedSolPayment(signature) {
+  let stored = null;
+  try { stored = JSON.parse(localStorage.getItem(SOL_PAYMENT_KEY) || 'null'); } catch (e) { return false; }
+  if (!stored || stored.signature !== signature) return false;
+  localStorage.removeItem(SOL_PAYMENT_KEY);
+  return true;
+}
+
+function closedSolOrders() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(SOL_CLOSED_KEY) || '[]');
+    return Array.isArray(ids) ? ids : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+// The order is finished (minted, or refused for good): no tab pays it again.
+function closeSolOrder(payment) {
+  localStorage.setItem(SOL_CLOSED_KEY, JSON.stringify([...closedSolOrders(), payment.orderId].slice(-50)));
+  forgetSignedSolPayment(payment.signature);
+}
+
+function base58(bytes) {
+  const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let n = 0n;
+  for (const b of bytes) n = n * 256n + BigInt(b);
+  let out = '';
+  for (; n > 0n; n /= 58n) out = ALPHABET[Number(n % 58n)] + out;
+  for (const b of bytes) { if (b) break; out = '1' + out; }
+  return out;
 }
 
 // The transfer plus one memo holding the order id. The server settles a payment only
@@ -3298,8 +3349,8 @@ function solPaymentTransaction(payer, payment) {
 
 // Asks the server to settle the order until it does, refuses, or the wait runs out.
 // The server answers 202 while the payment is not final on Solana yet.
-async function settleSolPayment(payment) {
-  for (let attempt = 1; attempt <= SOL_VERIFY_ATTEMPTS; attempt++) {
+async function settleSolPayment(connection, payment, attempts = SOL_VERIFY_ATTEMPTS) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     const res = await fetch('/api/verify-sol-payment', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3307,21 +3358,27 @@ async function settleSolPayment(payment) {
     });
     const data = await res.json().catch(() => ({}));
     if (res.status !== 202) {
-      return { success: res.ok && data.success === true, status: res.status, error: data.error || null };
+      return { success: res.ok && data.success === true, status: res.status, error: data.error || null, refused: [400, 404, 409].includes(res.status) && data.success === false };
     }
-    setOasisStatus(`⏳ Waiting for Solana to finalize the payment (${attempt}/${SOL_VERIFY_ATTEMPTS})...`, 'var(--cyan)');
-    if (attempt < SOL_VERIFY_ATTEMPTS) await new Promise(r => setTimeout(r, SOL_VERIFY_INTERVAL_MS));
+    // No point waiting for a payment that failed or expired; the caller checks this again and offers to pay.
+    if (await solPaymentCanNeverSettle(connection, payment).catch(() => false)) break;
+    setOasisStatus(`⏳ Waiting for Solana to finalize the payment (${attempt}/${attempts})...`, 'var(--cyan)');
+    if (attempt < attempts) await new Promise(r => setTimeout(r, SOL_VERIFY_INTERVAL_MS));
   }
-  return { success: false, status: 202, error: null };
+  return { success: false, status: 202, error: null, refused: false };
 }
 
 // True when the sent payment failed on chain, or expired without reaching the chain,
 // so no SOL moved and the order can be paid again.
 async function solPaymentCanNeverSettle(connection, payment) {
-  const status = (await connection.getSignatureStatus(payment.signature, { searchTransactionHistory: true }))?.value;
-  if (status) return !!status.err;
-  if (!Number.isSafeInteger(payment.lastValidBlockHeight)) return false;
-  return (await connection.getBlockHeight('finalized')) > payment.lastValidBlockHeight;
+  // The chain's position is read first. A missing payment counts only when the server that answers has reached that
+  // position (the two answers can come from different servers) and the payment's last valid block has passed.
+  const epoch = await connection.getEpochInfo('finalized');
+  const answer = await connection.getSignatureStatus(payment.signature, { searchTransactionHistory: true });
+  const status = answer.value;
+  if (status) return !!status.err && status.confirmationStatus === 'finalized';
+  return answer.context.slot >= epoch.absoluteSlot
+    && Number.isSafeInteger(payment.lastValidBlockHeight) && epoch.blockHeight > payment.lastValidBlockHeight;
 }
 
 async function handleOasisMint() {
@@ -3434,6 +3491,7 @@ async function handleOasisMint() {
         saveSolPayment(payment);
       }
 
+      let sendProblem = null;
       if (!payment.signature) {
         const tx = solPaymentTransaction(walletProvider.publicKey, payment);
         tx.feePayer = walletProvider.publicKey;
@@ -3442,39 +3500,55 @@ async function handleOasisMint() {
         tx.recentBlockhash = latestBlockhash.blockhash;
 
         const signed = await walletProvider.signTransaction(tx);
-        const sentSig = await connection.sendRawTransaction(
-          signed.serialize(),
-          {
-            skipPreflight: false,
-            preflightCommitment: "confirmed",
-          }
-        );
+        if (!signed.signature) throw new Error('The wallet did not sign the payment, so no SOL was taken. Please try again.');
+        if (loadSolPayment()?.signature) {
+          throw new Error('Another tab has already sent a payment, so this one was not sent. Click again to finish that payment.');
+        }
+        if (closedSolOrders().includes(payment.orderId)) {
+          clearSolPayment();
+          throw new Error('This order was already finished in another tab, so nothing was sent.');
+        }
 
-        // Stored at once: from here on SOL may move, so this order is never paid twice.
-        payment.signature = sentSig;
+        // Stored before it is sent: from here on SOL may move, even if sending reports a failure, so it is never paid twice.
+        payment.signature = base58(signed.signature);
         payment.lastValidBlockHeight = latestBlockhash.lastValidBlockHeight;
         saveSolPayment(payment);
-        console.log("TX SENT:", sentSig);
+        try {
+          await connection.sendRawTransaction(signed.serialize(), { skipPreflight: false, preflightCommitment: "confirmed" });
+        } catch (e) {
+          console.warn("Sending the payment reported a failure; checking whether it arrived:", e.message);
+          sendProblem = /insufficient|no record of a prior credit|custom program error: 0x1\b/i.test(e.message)
+            ? 'Your wallet does not have enough SOL for the payment and the network fee.'
+            : 'Solana reported a problem while your payment was being sent.';
+        }
       }
 
       btn.innerHTML = '<span class="spinner"></span>CONFIRMING PAYMENT...';
-      const outcome = await settleSolPayment(payment);
+      const outcome = await settleSolPayment(connection, payment, sendProblem ? SOL_FAILED_SEND_ATTEMPTS : SOL_VERIFY_ATTEMPTS);
 
       if (!outcome.success) {
         if (outcome.status >= 500) {
           throw new Error('The payment check failed on the server. Click again to retry; you will not be charged again.');
         }
         if (await solPaymentCanNeverSettle(connection, payment)) {
-          payment.signature = null;
-          payment.lastValidBlockHeight = null;
-          saveSolPayment(payment);
+          if (!forgetSignedSolPayment(payment.signature)) {
+            throw new Error('This payment was continued in another tab. Click again to see where it stands.');
+          }
+          saveSolPayment({ ...payment, signature: null, lastValidBlockHeight: null });
           throw new Error('The payment did not complete on Solana, so no SOL was taken. Click again to pay.');
+        }
+        if (sendProblem) {
+          throw new Error(`${sendProblem} Click again in two minutes: the page first checks that nothing was taken, so you cannot be charged twice.`);
         }
         if (outcome.status === 202) {
           throw new Error('Your payment was sent and is still being finalized on Solana. Click again in a minute to finish; you will not be charged again.');
         }
-        clearSolPayment();
-        throw new Error(`Payment verification failed: ${outcome.error || 'Unknown error'}. Payment reference: ${payment.signature}`);
+        // Only the shop's own refusal ends the payment. Any other answer (a rate limit, a gateway) leaves it to be checked again.
+        if (!outcome.refused) {
+          throw new Error('The payment could not be checked just now. Click again in a minute; you will not be charged again.');
+        }
+        closeSolOrder(payment);
+        throw new Error(`The payment was not accepted: ${outcome.error || 'Unknown error'}. Contact support before paying again. Payment reference: ${payment.signature}`);
       }
 
       console.log("SOL PAYMENT SETTLED:", payment.signature);
@@ -3485,7 +3559,7 @@ async function handleOasisMint() {
 
     const minted = await mint(order.orderId, sig, wallet, email);
     // Only a finished mint ends the stored payment: a mint that is being confirmed must not lead to a second order.
-    if (minted === true && solPaid) clearSolPayment();
+    if (minted === true && solPaid) closeSolOrder({ orderId: order.orderId, signature: sig });
     // setOasisStatus(`⛓ Minting on ${chain.label}...`, 'var(--cyan)');
     // btn.innerHTML = '<span class="spinner"></span>MINTING ON-CHAIN...';
 
@@ -3943,7 +4017,10 @@ async function checkMintCounts() {
       if (!btn) return;
       const count = counts[tier] || 0;
       const limit = LIMITS[tier];
-      if (count >= limit) {
+      // A buyer who has already paid for this tier can still open it to finish.
+      const solSaved = loadSolPayment();
+      const paidHere = loadFiatSession()?.tier === tier || (solSaved?.signature && solSaved.tier === tier);
+      if (count >= limit && !paidHere) {
         btn.disabled = true;
         btn.onclick = null;
         btn.textContent = 'SOLD OUT';

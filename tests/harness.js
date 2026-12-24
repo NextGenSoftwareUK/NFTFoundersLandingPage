@@ -38,13 +38,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = false } = {}) {
   const redis = new H.FakeRedis();
-  const world = { redis, mints: [], mails: [], failMints, failStatus, throwMints, failLogin };
+  const world = { redis, mints: [], mails: [], links: [], failMints, failStatus, throwMints, failLogin };
   class OASISClient {
     constructor() {
-      this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' } }) };
+      this.http = { request: async (method, url, options) => {
+        world.links.push({ method, url, body: options.body });
+        return world.refuseLink ? { isError: true, message: world.refuseLink } : { isError: false };
+      } };
+      this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' }, result: { avatarType: world.mintAccountType || 'Wizard' } }) };
       this.avatar = {
-        getByEmail: async () => ({ statusCode: 404 }),
-        register: async () => ({ isError: true, message: 'registration disabled in tests' }),
+        getByEmail: async () => (world.noAvatar ? { statusCode: 404 } : { result: { avatarId: 'buyer-avatar', username: 'buyer' } }),
+        register: async () => (world.canRegister ? { result: { avatarId: 'new-avatar', username: 'newbuyer' } } : { isError: true, message: 'registration disabled in tests' }),
         verifyEmail: async () => ({ isError: false })
       };
       this.nft = {
@@ -52,8 +56,9 @@ function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = fals
           world.mints.push(JSON.parse(JSON.stringify(payload)));
           await sleep(10);
           if (world.throwMints > 0) { world.throwMints--; throw new Error('network timeout'); }
-          if (world.failMints > 0) { world.failMints--; return { isError: true, message: 'mint failed', statusCode: world.failStatus }; }
-          return { isError: false, result: { web3NFTs: [{ mintTransactionHash: `tx${world.mints.length}` }] }, raw: {} };
+          if (world.failMints > 0) { world.failMints--; return { isError: true, message: 'mint failed', statusCode: world.failStatus, raw: world.failRaw }; }
+          if (world.mintReply) return world.mintReply;
+          return { isError: false, result: { web3NFTs: [{ mintTransactionHash: `tx${world.mints.length}`, sendNFTTransactionHash: `send${world.mints.length}` }] }, raw: {} };
         }
       };
     }
