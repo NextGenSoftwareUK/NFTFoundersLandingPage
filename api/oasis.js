@@ -291,7 +291,7 @@ async function handler(req, res) {
           const ok = nft?.mintTransactionHash && !nft.mintTransactionHash.toLowerCase().includes('error');
           if (mintRes.isError && !ok) {
             const failure = new Error(mintRes.message || 'OASIS returned an error');
-            failure.refused = isClearRefusal(mintRes.statusCode);
+            failure.refused = isClearRefusal(mintRes);
             throw failure;
           }
           return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null, raw: mintRes.raw };

@@ -99,7 +99,7 @@ test('no card or SOL order is created, and nothing charged, without an email', a
 });
 
 test('a wallet already linked to the avatar is linked again without harm on the next attempt', async () => {
-  const { world, oasis } = await setup({}, { failMints: 1, failStatus: 400 });
+  const { world, oasis } = await setup({}, { failMints: 1, failStatus: 403 });
   assert.equal((await call(oasis, { orderId: 'o1' })).code, 500);
   assert.equal((await call(oasis, { orderId: 'o1' })).code, 200);
   assert.equal(world.links.length, 2);
