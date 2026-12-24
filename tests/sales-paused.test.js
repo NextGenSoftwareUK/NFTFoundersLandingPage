@@ -23,7 +23,7 @@ for (const name of ['create-sol-order', 'createPayment', 'gift-order']) {
   });
 }
 
-test('the deployed routes are paused unless SALES_PAUSED is false', () => {
+test('the deployed routes are open unless SALES_PAUSED is true', () => {
   const load = (value) => {
     const { execFileSync } = require('node:child_process');
     const env = { ...process.env };
@@ -31,7 +31,7 @@ test('the deployed routes are paused unless SALES_PAUSED is false', () => {
     if (value !== undefined) env.SALES_PAUSED = value;
     return execFileSync(process.execPath, ['-p', "require('./lib/sales').SALES_PAUSED"], { cwd: require('node:path').join(__dirname, '..'), env }).toString().trim();
   };
-  assert.strictEqual(load(undefined), 'true');
+  assert.strictEqual(load(undefined), 'false');
   assert.strictEqual(load('true'), 'true');
   assert.strictEqual(load('false'), 'false');
 });
