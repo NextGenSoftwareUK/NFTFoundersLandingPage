@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const H = require('./helpers');
 const { createHandler } = require('../api/reconcile-orders');
 
+const { MEMO_PROGRAM_ID: MEMO } = require('../lib/verifySolTx');
 const NOW = Date.now();
 const MIN = 60 * 1000;
 const solOrder = (over = {}) => ({
@@ -19,9 +20,11 @@ function setup(orders, { pages = [[]], verdict = { ok: true }, now = NOW, prefix
     const res = { status(c) { out.status = c; return this; }, json(b) { out.body = b; return this; }, end() { return this; } };
     await createHandler({
       env: prefix ? { TEST_MODE: 'true' } : {}, getRedis: async () => w.redis, now: () => w.now, toPublicKey: String,
-      connectionFor: (cluster) => ({
+      connectionFor: () => ({
         getParsedTransaction: async () => ({ transaction: { message: { accountKeys: [{ pubkey: H.TREASURY }] } }, meta: { preBalances: [1], postBalances: [3] } }),
-        getSignaturesForAddress: async (address, options, commitment) => { w.asked.push({ cluster, address, ...options, commitment }); return pages[w.asked.length - 1] || []; }
+      }),
+      historyFor: (cluster) => ({
+        getSignaturesForAddress: async (address, options, commitment) => { if (address === MEMO) return w.noHistory ? [] : [{}]; w.asked.push({ cluster, address, ...options, commitment }); return pages[w.asked.length - 1] || []; }
       }),
       verify: async (args) => { w.checked.push(args); return typeof verdict === 'function' ? verdict(args) : verdict; },
       mailOwner: async (mail) => { w.mails.push(mail); return true; }, ...over
@@ -109,10 +112,10 @@ test('noting that the owner was told never undoes a mint that finished meanwhile
 test('a chain failure or a failed email changes nothing and is tried again', async () => {
   const w = await setup([solOrder(), { orderId: 'p', type: 'card', tier: 'core', used: false, status: 'paid', paidAt: NOW - 20 * MIN }]);
   const down = () => ({ getSignaturesForAddress: async () => { throw new Error('rpc down'); } });
-  await w.run({ connectionFor: down, mailOwner: async () => { throw new Error('mail down'); } });
+  await w.run({ historyFor: down, mailOwner: async () => { throw new Error('mail down'); } });
   assert.equal((await w.order('o-sol')).status, 'pending');
   assert.equal((await w.order('p')).ownerToldAt, undefined);
-  await w.run({ connectionFor: down });
+  await w.run({ historyFor: down });
   assert.equal(w.mails.length, 1);
 });
 
@@ -161,6 +164,51 @@ test('a new problem on an order the owner already heard about is reported again'
 
 test('a chain that never answers does not stop the owner being told', async () => {
   const w = await setup([solOrder(), { orderId: 'p', type: 'card', tier: 'core', used: false, status: 'paid', paidAt: NOW - 20 * MIN }]);
-  await w.run({ chainBudgetMs: 20, connectionFor: () => ({ getSignaturesForAddress: () => new Promise(() => {}) }) });
+  await w.run({ chainBudgetMs: 20, historyFor: () => ({ getSignaturesForAddress: () => new Promise(() => {}) }) });
   assert.equal(w.mails.length, 1);
+});
+
+test('a payment the page reported is settled even when the service has no history', async () => {
+  const w = await setup([solOrder()], { verdict: (args) => (args.signature === 'claimed' ? { ok: true } : { ok: false, error: 'no' }) });
+  w.noHistory = true;
+  await w.redis.set('sol_claim:o-sol', 'claimed');
+  await w.run();
+  const order = await w.order('o-sol');
+  assert.deepEqual([order.status, order.signature], ['paid', 'claimed']);
+});
+
+test('a refused claim is not reported on its own, because anyone could have sent it', async () => {
+  const w = await setup([solOrder()], { verdict: { ok: false, error: 'Transaction memo does not name this order' } });
+  await w.redis.set('sol_claim:o-sol', 'someone-elses');
+  await w.run();
+  assert.equal(w.mails.length, 0);
+  assert.equal((await w.order('o-sol')).status, 'pending');
+});
+
+test('the owner hears once when history cannot be read three runs in a row', async () => {
+  const w = await setup([solOrder()]);
+  w.noHistory = true;
+  await w.run(); await w.run();
+  assert.equal(w.mails.length, 0);
+  await w.run(); await w.run();
+  assert.equal(w.mails.length, 1);
+  assert.match(w.mails[0].subject, /cannot check SOL payments/);
+  w.noHistory = false;
+  await w.run();
+  assert.equal(await w.redis.get('reconcile:history-failures'), null);
+});
+
+test('a payment that is not final yet is remembered by the server, a refused one is not', async () => {
+  const { verifySolOrderPayment } = require('../lib/payments');
+  for (const [verdict, kept] of [[{ ok: false, pending: true }, 's'], [{ ok: false, retry: true }, 's'], [{ ok: false, error: 'no' }, null]]) {
+    const w = await setup([solOrder()]);
+    await verifySolOrderPayment({ redis: w.redis, prefix: '', signature: 's', orderId: 'o-sol', verify: async () => verdict });
+    assert.equal(await w.redis.get('sol_claim:o-sol'), kept);
+  }
+});
+
+test('mainnet history comes from the public service, everything else from the shop service', () => {
+  const { solConnection, solHistoryConnection } = require('../lib/verifySolTx');
+  assert.equal(solHistoryConnection('mainnet-beta').rpcEndpoint, 'https://api.mainnet-beta.solana.com');
+  assert.equal(solHistoryConnection('devnet').rpcEndpoint, solConnection('devnet').rpcEndpoint);
 });
