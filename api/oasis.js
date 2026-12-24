@@ -5,6 +5,8 @@ const { OASISClient } = require("@oasisomniverse/web4-api");
 const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/mint");
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
+const { safeMessage } = require("../lib/mask");
+const { mailOwner } = require("../lib/ownerMail");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -43,7 +45,6 @@ function getOasisClient() {
 async function ensurePlatformAuth(oasis) {
   const username = TEST_MODE ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE;
   const password = TEST_MODE ? process.env.OASIS_AVATAR_PASSWORD_TEST : process.env.OASIS_AVATAR_PASSWORD_LIVE;
-  console.log('[oasis] authenticating platform user:', username);
   const res = await oasis.auth.login({ username, password });
   if (res.isError || !res.session?.jwtToken) {
     throw new Error(`OASIS auth failed: ${res.message || 'no JWT token returned'}`);
@@ -148,6 +149,27 @@ function buildActivationUrl({ email, activationKey }) {
   return url.toString();
 }
 
+const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
+
+// Links the order wallet to the buyer's avatar. WEB4 mints to a recipient avatar only when the address is one of
+// that avatar's linked wallets. The platform (Wizard) session links it, because a new avatar cannot sign in yet.
+// WEB4 answers a wallet already linked to the same avatar with success. A refusal stops the order.
+// The SDK's generic request is used: its named method calls an old route.
+async function linkBuyerWallet(oasis, { avatarId, wallet }) {
+  const res = await oasis.http.request('POST', 'api/keys/link-provider-wallet-address-to-avatar-by-id', {
+    body: { WalletId: ZERO_GUID, AvatarId: avatarId, ProviderType: 'SolanaOASIS', WalletAddress: wallet }
+  });
+  if (!res || res.isError) {
+    throw nothingMinted(`Your wallet could not be linked to your OASIS avatar, so nothing was minted. Your payment is safe; please contact support. ${(res && res.message) || 'No answer from OASIS.'}`);
+  }
+}
+
+function nothingMinted(message) {
+  const error = new Error(safeMessage(message));
+  error.recordOnOrder = true;
+  return error;
+}
+
 function ownerNotice({ order, tier, isEarlyBird, testMode }) {
   const label = escapeHtml((TIERS[tier] || {}).label || tier || 'Unknown');
   return `
@@ -179,7 +201,6 @@ async function handler(req, res) {
     const redis = await getRedis();
     const orderId = body.orderId;
     const testMode = process.env.TEST_MODE === 'true';
-    const platformAvatarId = testMode ? process.env.OASIS_AVATAR_ID_TEST : process.env.OASIS_AVATAR_ID_LIVE;
     const oasis = getOasisClient();
 
     const state = { avatarProvision: { createdNewAvatar: false, avatarId: null, activationUrl: null, activationKey: null, warning: null }, isEarlyBird: false, buyer: {} };
@@ -187,6 +208,8 @@ async function handler(req, res) {
     const out = await mintPaidOrder({
       redis, prefix: P, orderId, retryUnknown,
       deps: {
+        // The NFT goes to the avatar of the order email, never to the platform avatar.
+        check: (order) => (String(order.email || '').trim() ? null : 'This order has no email, so it cannot be minted. Please contact support.'),
         prepare: async (order, payload) => {
           await ensurePlatformAuth(oasis);
           payload.CollectionPublicKey = testMode
@@ -200,7 +223,7 @@ async function handler(req, res) {
           let tempPassword = null;
           let verificationToken = null;
 
-          if (recipientEmail) {
+          {
             try {
               buyerAvatar = await lookupAvatarByEmail(oasis, recipientEmail);
               if (!buyerAvatar) {
@@ -233,9 +256,25 @@ async function handler(req, res) {
           }
 
           const buyerAvatarId = buyerAvatar?.avatarId || buyerAvatar?.id || null;
-          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken };
-          payload.MintedByAvatarId = buyerAvatarId || platformAvatarId;
-          payload.SendToAvatarAfterMintingId = buyerAvatarId || platformAvatarId;
+          if (!buyerAvatarId) {
+            throw nothingMinted(`We could not find or create your OASIS avatar, so nothing was minted. Your payment is safe; please contact support. ${state.avatarProvision.warning || ''}`);
+          }
+          state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
+          // Saved as soon as the avatar exists: a later attempt finds the avatar and could not make this again.
+          // It is kept on the order, so whichever attempt mints sends the buyer the activation link.
+          if (createdNewAvatar) {
+            const activationKey = crypto.randomUUID();
+            const activationUrl = buildActivationUrl({ email: recipientEmail, activationKey });
+            await storeActivationRecord({
+              redis, email: recipientEmail, username: buyerAvatar.username || null, activationKey,
+              avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
+            });
+            order.avatarActivationKey = activationKey;
+            order.avatarActivationUrl = activationUrl;
+          }
+          await linkBuyerWallet(oasis, { avatarId: buyerAvatarId, wallet: order.wallet });
+          payload.MintedByAvatarId = buyerAvatarId;
+          payload.SendToAvatarAfterMintingId = buyerAvatarId;
           payload.Price = order.priceSOL || 0;
           payload.WaitForNFTToMintInSeconds = MINT_WAIT_SECONDS;
           payload.FreezeMetadata = true;
@@ -249,45 +288,44 @@ async function handler(req, res) {
         mint: async (payload) => {
           const mintRes = await oasis.nft.mintNftAsync(payload);
           const nft = mintRes.result?.web3NFTs?.[0];
-          const ok = nft?.mintTransactionHash && !nft.mintTransactionHash.toLowerCase().includes('error');
-          if (mintRes.isError && !ok) {
-            const failure = new Error(mintRes.message || 'OASIS returned an error');
-            failure.refused = isClearRefusal(mintRes.statusCode);
+          // OASIS mints to its own wallet, then sends the NFT to the buyer: both transactions are needed. An error next to
+          // both of them (a record that was not saved) does not undo the delivery.
+          const isTx = (hash) => typeof hash === 'string' && hash !== '' && !hash.toLowerCase().includes('error');
+          const made = isTx(nft?.mintTransactionHash);
+          if (!made || !isTx(nft?.sendNFTTransactionHash)) {
+            const failure = new Error(mintRes.message || 'OASIS did not confirm the mint and the delivery');
+            failure.refused = !made && isClearRefusal(mintRes);
+            failure.mintTx = made ? nft.mintTransactionHash : null;
             throw failure;
           }
-          return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null, raw: mintRes.raw };
+          return { txHash: nft.mintTransactionHash, sendTx: nft.sendNFTTransactionHash, raw: mintRes.raw };
+        },
+
+        onProblem: async (order, reason) => {
+          await mailOwner({
+            send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail }),
+            subject: `Founder order needs attention: ${(TIERS[order.tier] || {}).label || order.tier}${testMode ? ' (test)' : ''}`,
+            html: `<p>Order ${escapeHtml(order.orderId)} is paid, but its NFT was not ${order.mintTx ? 'delivered to' : 'confirmed for'} the buyer.</p>` +
+              `<p>Status: ${escapeHtml(order.status)}<br>Reason: ${escapeHtml(reason || 'unknown')}</p><p>Open the admin page to decide what to do.</p>`
+          });
         },
 
         orderFields: () => {
           const { buyerAvatarId, createdNewAvatar } = state.buyer;
           return {
-            avatarId: buyerAvatarId || null,
-            avatarCreated: buyerAvatarId ? createdNewAvatar : false,
-            avatarProvisionWarning: buyerAvatarId ? (state.avatarProvision.warning || null)
-              : (state.avatarProvision.warning || 'No buyer avatar resolved — NFT minted under platform account')
+            avatarId: buyerAvatarId,
+            avatarCreated: createdNewAvatar,
+            avatarProvisionWarning: state.avatarProvision.warning || null
           };
         },
 
         afterMint: async (order) => {
-          const { buyerAvatar, buyerAvatarId, createdNewAvatar, tempPassword, verificationToken } = state.buyer;
+          const { buyerAvatarId, createdNewAvatar } = state.buyer;
           const ap = state.avatarProvision;
-          if (buyerAvatarId) {
-            ap.avatarId = buyerAvatarId;
-            ap.createdNewAvatar = createdNewAvatar;
-            if (createdNewAvatar && buyerAvatar) {
-              const activationKey = crypto.randomUUID();
-              const activationUrl = buildActivationUrl({ email: state.recipientEmail, activationKey });
-              await storeActivationRecord({
-                redis, email: state.recipientEmail, username: buyerAvatar.username || null, activationKey,
-                avatarId: buyerAvatarId, verificationToken, tempPassword, testMode
-              });
-              ap.activationKey = activationKey;
-              ap.activationUrl = activationUrl;
-              order.avatarActivationKey = activationKey;
-              order.avatarActivationUrl = activationUrl;
-              await redis.set(`${P}order:${order.orderId}`, JSON.stringify(order));
-            }
-          }
+          ap.avatarId = buyerAvatarId;
+          ap.createdNewAvatar = createdNewAvatar;
+          ap.activationKey = order.avatarActivationKey || null;
+          ap.activationUrl = order.avatarActivationUrl || null;
 
           const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
           if (notifyTo.length) {
@@ -324,7 +362,7 @@ async function handler(req, res) {
     return res.status(out.status).json(out.body);
   } catch (e) {
     console.error('OASIS handler error:', e);
-    return res.status(500).json({ error: e.message || 'Unknown error' });
+    return res.status(500).json({ error: 'Something went wrong. If you have paid, your payment is safe; please contact support.' });
   }
 }
 

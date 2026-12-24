@@ -48,7 +48,7 @@ function openPage({ mintResults = [true], confirm, storage = new Map(), verifySt
     console: { log() {}, warn() {}, error() {} },
     setTimeout: () => 0,
     document: { getElementById: el, querySelectorAll: () => [], body: makeElement() },
-    sessionStorage: {
+    localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => { storage.set(k, String(v)); },
       removeItem: (k) => { storage.delete(k); }
