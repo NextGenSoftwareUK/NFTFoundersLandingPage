@@ -224,3 +224,9 @@ When you upgrade Vercel to Pro, you can simplify the dev setup significantly:
 
 Everything else (the code changes in `oasis.js`, `sendEmail.js`, `config.js`, CORS, etc.)
 stays exactly the same — that's all environment-driven and branch-agnostic.
+
+---
+
+## Preview and development deployments
+
+A deployment whose `VERCEL_ENV` is `preview` or `development` answers "This is a test copy of the shop; sales are off here" unless it is set up entirely for testing: `TEST_MODE=true`, `SOLANA_CLUSTER` unset or `devnet`, Stripe test keys, and `OASIS_API_URL_TEST` set to a test API (`lib/testCopy.js`). The dev shop project deploys as Vercel "production", so this does not apply to it, nor to the live shop.

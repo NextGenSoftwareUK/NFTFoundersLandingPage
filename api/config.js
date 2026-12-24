@@ -1,3 +1,4 @@
+const { guardRoute } = require('../lib/testCopy');
 const { SALES_PAUSED } = require('../lib/sales');
 const { mintAccountReady } = require('../lib/mintAccount');
 const { getRedis } = require('../lib/redisClient');
@@ -43,7 +44,7 @@ async function loadOrders(redis, keys) {
   return orders;
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   let redis;
   try { redis = await getRedis(); } catch (e) {
@@ -234,3 +235,5 @@ module.exports = async function handler(req, res) {
     mintLimits: MINT_LIMITS,
   });
 }
+
+module.exports = guardRoute(handler);

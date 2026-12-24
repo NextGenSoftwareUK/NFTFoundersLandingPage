@@ -1,10 +1,11 @@
+const { guardRoute } = require('../lib/testCopy');
 const { getRedis } = require("../lib/redisClient");
 const { escapeHtml } = require("../lib/escapeHtml");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const { email, tier } = req.body;
@@ -56,3 +57,5 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: 'Failed to send notification' });
   }
 }
+
+module.exports = guardRoute(handler);

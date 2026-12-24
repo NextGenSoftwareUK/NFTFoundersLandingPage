@@ -1,3 +1,4 @@
+const { guardRoute } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
@@ -340,7 +341,7 @@ async function handleResendActivation(req, res) {
   return res.status(200).json({ success: true });
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   Object.entries(getCorsHeaders(req)).forEach(([k, v]) => res.setHeader(k, v));
   if (req.method === "OPTIONS") return res.status(204).end();
 
@@ -364,3 +365,5 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: e.message });
   }
 }
+
+module.exports = guardRoute(handler);

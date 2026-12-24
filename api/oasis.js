@@ -1,3 +1,4 @@
+const { guardRoute } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { getRedis } = require("../lib/redisClient");
 const { adminRefusal } = require("../lib/adminAuth");
@@ -366,4 +367,4 @@ async function handler(req, res) {
   }
 }
 
-module.exports = handler;
+module.exports = guardRoute(handler);
