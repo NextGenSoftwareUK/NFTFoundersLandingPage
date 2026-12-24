@@ -10,6 +10,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = process.env.APP_ROOT || path.resolve(__dirname, '..');
+const bs58 = require('bs58').default || require('bs58');
+// The signature the wallet's nth payment carries.
+const SIG = (n) => bs58.encode(Buffer.alloc(64, n));
 const PAGE = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').replace(/\r\n/g, '\n');
 
 const TREASURY = 'Treasury' + '1'.repeat(36);
@@ -48,11 +51,12 @@ const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, js
 const pending = () => ({ status: 202, body: { success: false, pending: true, error: 'Transaction is not finalized yet' } });
 const ok = () => ({ status: 200, body: { success: true } });
 
-// Shared state of the server, the chain and the browser tab (sessionStorage survives a reload).
+// Shared state of the server, the chain and the browser (its storage survives a reload).
 function makeWorld(verify = ok) {
   return {
     verify,
-    storage: new Map(),
+    storage: new Map(), // localStorage, shared by every tab
+    tab: new Map(),     // sessionStorage of the first tab
     orders: [],      // create-sol-order requests
     verifies: [],    // verify-sol-payment requests
     signed: [],      // transactions the wallet signed
@@ -63,7 +67,7 @@ function makeWorld(verify = ok) {
   };
 }
 
-function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.com' } = {}) {
+function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.com', tab = w.tab } = {}) {
   const elements = {
     chkConfirm: makeElement({ checked: true }),
     oasisError: makeElement(),
@@ -74,7 +78,7 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
 
   class Connection {
     async getLatestBlockhash() { return { blockhash: 'blockhash-1', lastValidBlockHeight: 1000 }; }
-    async sendRawTransaction() { const sig = `sig-${w.sent.length + 1}`; w.sent.push(sig); return sig; }
+    async sendRawTransaction(tx) { if (w.sendFails) throw new Error(w.sendFails); const sig = bs58.encode(tx.signature); w.sent.push(sig); return sig; }
     async confirmTransaction() { return { value: { err: null } }; }
     async getTransaction() { return { meta: { err: null, preBalances: [], postBalances: [] } }; }
     async getSignatureStatus(sig) {
@@ -99,6 +103,11 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
     // Short waits run at once; long timeouts never fire.
     setTimeout: (fn, ms) => { if (ms < 10000) setImmediate(fn); return 0; },
     clearTimeout() {},
+    sessionStorage: {
+      getItem: (k) => (tab.has(k) ? tab.get(k) : null),
+      setItem: (k, v) => { tab.set(k, String(v)); },
+      removeItem: (k) => { tab.delete(k); }
+    },
     localStorage: {
       getItem: (k) => (w.storage.has(k) ? w.storage.get(k) : null),
       setItem: (k, v) => { w.storage.set(k, String(v)); },
@@ -108,7 +117,7 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
     window: {
       solana: {
         publicKey: new PublicKey(connected),
-        async signTransaction(tx) { w.signed.push(tx); return { serialize: () => tx }; }
+        async signTransaction(tx) { w.signed.push(tx); tx.signature = Buffer.alloc(64, w.signed.length); if (w.whileSigning) await w.whileSigning(); return { signature: tx.signature, serialize: () => tx }; }
       }
     },
     solanaWeb3: { Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction, LAMPORTS_PER_SOL: 1e9 },
@@ -155,8 +164,8 @@ test('the page keeps asking while the payment is not final, then mints once', as
   assert.equal(w.orders.length, 1);
   assert.equal(w.sent.length, 1);
   assert.equal(w.verifies.length, 3);
-  assert.ok(w.verifies.every((v) => v.orderId === 'order-1' && v.signature === 'sig-1'));
-  assert.deepEqual(mintedWith(w), [['order-1', 'sig-1']]);
+  assert.ok(w.verifies.every((v) => v.orderId === 'order-1' && v.signature === SIG(1)));
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(1)]]);
 });
 
 test('a second click resumes the same order and signature instead of paying again', async () => {
@@ -171,7 +180,7 @@ test('a second click resumes the same order and signature instead of paying agai
   await page.click();
   assert.equal(w.orders.length, 1, 'a second order was created');
   assert.equal(w.sent.length, 1, 'a second payment was sent');
-  assert.deepEqual(mintedWith(w), [['order-1', 'sig-1']]);
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(1)]]);
 });
 
 test('a reload resumes the same order and signature instead of paying again', async () => {
@@ -183,7 +192,7 @@ test('a reload resumes the same order and signature instead of paying again', as
   await openPage(w).click();
   assert.equal(w.orders.length, 1, 'a second order was created');
   assert.equal(w.sent.length, 1, 'a second payment was sent');
-  assert.deepEqual(mintedWith(w), [['order-1', 'sig-1']]);
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(1)]]);
 });
 
 test('a server error keeps the payment, and the next click checks it again', async () => {
@@ -194,13 +203,13 @@ test('a server error keeps the payment, and the next click checks it again', asy
   await page.click();
   assert.equal(w.orders.length, 1, 'a second order was created');
   assert.equal(w.sent.length, 1, 'a second payment was sent');
-  assert.deepEqual(mintedWith(w), [['order-1', 'sig-1']]);
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(1)]]);
 });
 
 test('a payment that expired without reaching the chain lets the next click pay the same order again', async () => {
   let final = false;
   const w = makeWorld(() => (final ? ok() : pending()));
-  w.statuses['sig-1'] = null;   // never seen by the cluster
+  w.statuses[SIG(1)] = null;   // never seen by the cluster
   w.blockHeight = 2000;         // past the blockhash's last valid height
   const page = openPage(w);
   await page.click();
@@ -210,7 +219,7 @@ test('a payment that expired without reaching the chain lets the next click pay 
   await page.click();
   assert.equal(w.orders.length, 1, 'a second order was created');
   assert.equal(w.sent.length, 2);
-  assert.deepEqual(mintedWith(w), [['order-1', 'sig-2']]);
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(2)]]);
 });
 
 test('after a successful mint the next purchase starts a new order', async () => {
@@ -219,7 +228,7 @@ test('after a successful mint the next purchase starts a new order', async () =>
   await page.click();
   await page.click();
   assert.equal(w.orders.length, 2);
-  assert.deepEqual(mintedWith(w), [['order-1', 'sig-1'], ['order-2', 'sig-2']]);
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(1)], ['order-2', SIG(2)]]);
 });
 
 // ---- the payment names its order ----
@@ -279,7 +288,7 @@ async function runMint({ email, label }) {
   };
   vm.createContext(ctx);
   vm.runInContext(pageFunction('escapeHtml') + pageFunction('mint'), ctx, { filename: 'index.html' });
-  const ok = await ctx.mint('order-1', 'sig-1', BUYER, email);
+  const ok = await ctx.mint('order-1', SIG(1), BUYER, email);
   return { ok, shown };
 }
 
@@ -333,4 +342,71 @@ test('a mint that is being confirmed keeps the stored payment, so the next click
   assert.equal(w.orders.length, 1, 'a second order was created');
   assert.equal(w.sent.length, 1, 'a second payment was sent');
   assert.equal(w.storage.size, 0);
+});
+
+// ---- a payment is remembered before it is sent, so nobody pays twice ----
+
+test('a send that fails after signing keeps the payment, and the next click never signs a second one', async () => {
+  let arrived = false;
+  const w = makeWorld(() => (arrived ? ok() : pending()));
+  w.sendFails = 'network lost';
+  await openPage(w).click();
+  assert.equal(w.signed.length, 1);
+  assert.equal(JSON.parse([...w.storage.values()][0]).signature, SIG(1));
+
+  arrived = true; // it had reached the chain after all
+  await openPage(w, { tab: new Map() }).click();
+  assert.equal(w.signed.length, 1, 'a second payment was signed');
+  assert.deepEqual(mintedWith(w), [['order-1', SIG(1)]]);
+});
+
+test('the payment is stored before it is sent, so closing the tab during the send loses nothing', async () => {
+  const w = makeWorld();
+  let stored = null;
+  Object.defineProperty(w, 'sendFails', { get() { stored = [...w.storage.values()][0]; return null; } });
+  await openPage(w).click();
+  assert.equal(JSON.parse(stored).signature, SIG(1));
+});
+
+test('two tabs that both ask the wallet to sign send one payment', async () => {
+  const w = makeWorld();
+  const second = openPage(w, { tab: new Map() });
+  w.mintResult = 'pending';
+  w.whileSigning = async () => { w.whileSigning = null; await second.click(); };
+  const first = openPage(w);
+  await first.click();
+  assert.equal(w.signed.length, 2);
+  assert.equal(w.sent.length, 1, 'both payments were sent');
+  assert.match(first.error(), /not sent/);
+});
+
+test('an order nobody signed stays in its own tab', async () => {
+  const w = makeWorld();
+  w.whileSigning = async () => { throw new Error('User rejected the request'); };
+  await openPage(w).click();
+  assert.equal(w.storage.size, 0);
+  assert.equal(w.tab.size, 1);
+  w.whileSigning = null;
+  await openPage(w).click(); // the same tab reuses its order
+  assert.equal(w.orders.length, 1);
+});
+
+test('the page writes signatures in base58, leading zeros included', () => {
+  const page = openPage(makeWorld());
+  for (const bytes of [Buffer.alloc(64, 7), Buffer.concat([Buffer.alloc(3), Buffer.alloc(61, 255)]), Buffer.alloc(64)]) {
+    assert.equal(page.ctx.base58(bytes), bs58.encode(bytes));
+  }
+});
+
+test('a sold-out tier stays open for a buyer who has already paid for it', () => {
+  for (const [saved, disabled] of [[{ orderId: 'o', tier: 'core', signature: 's' }, false], [{ orderId: 'o', tier: 'genesis', signature: 's' }, true], [null, true]]) {
+    const btn = makeElement({ parentNode: { insertBefore() {} } });
+    const ctx = {
+      console, CFG: { mintCounts: { core: 50 } }, loadFiatSession: () => null, loadSolPayment: () => saved,
+      document: { getElementById: (id) => (id === 'mintBtn-core' ? btn : null), createElement: () => makeElement() }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(pageFunction('checkMintCounts') + 'checkMintCounts();', ctx);
+    assert.equal(btn.disabled, disabled);
+  }
 });

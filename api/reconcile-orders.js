@@ -16,7 +16,7 @@ function createHandler(deps = {}) {
       const prefix = keyPrefix(env);
       if ((await redis.set(`${prefix}reconcile:lock`, '1', { NX: true, EX: RUN_SECONDS })) !== 'OK') return res.status(200).json({ success: true, skipped: true });
       const out = await reconcileOrders({
-        redis, prefix, cluster: solanaCluster(env), testMode: isTestMode(env), verify: deps.verify, now: deps.now,
+        redis, prefix, cluster: solanaCluster(env), testMode: isTestMode(env), verify: deps.verify, now: deps.now, chainBudgetMs: deps.chainBudgetMs,
         connectionFor: deps.connectionFor || solConnection, toPublicKey: deps.toPublicKey || solPublicKey,
         mailOwner: deps.mailOwner || ((mail) => mailOwner({ ...mail, env }))
       });

@@ -142,3 +142,24 @@ test('two paid orders for the last place: one mints, the other is kept, explaine
   assert.equal(told.length, 1);
   assert.equal(told[0][0], 'b');
 });
+
+test('a second payment for a settled order is reported once', async () => {
+  const w = await setup([solOrder({ status: 'minted', used: true, signature: 'sig-o-sol' })], { pages: [[paidTx('o-sol'), paidTx('o-sol', { signature: 'twice' })], [paidTx('o-sol', { signature: 'twice' })]] });
+  await w.run(); await w.run();
+  assert.equal(w.mails.length, 1);
+  assert.match(w.mails[0].html, /refund the extra one: twice/);
+  assert.equal(w.checked.length, 0);
+  assert.equal((await w.order('o-sol')).status, 'minted');
+});
+
+test('a new problem on an order the owner already heard about is reported again', async () => {
+  const w = await setup([{ orderId: 'p', type: 'card', tier: 'core', used: false, status: 'minting', mintStartedAt: NOW - 20 * MIN, ownerToldAt: NOW - 60 * MIN, ownerToldFor: 'paid' }]);
+  await w.run(); await w.run();
+  assert.equal(w.mails.length, 1);
+});
+
+test('a chain that never answers does not stop the owner being told', async () => {
+  const w = await setup([solOrder(), { orderId: 'p', type: 'card', tier: 'core', used: false, status: 'paid', paidAt: NOW - 20 * MIN }]);
+  await w.run({ chainBudgetMs: 20, connectionFor: () => ({ getSignaturesForAddress: () => new Promise(() => {}) }) });
+  assert.equal(w.mails.length, 1);
+});
