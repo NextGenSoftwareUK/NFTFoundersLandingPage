@@ -6,31 +6,32 @@ const env = { OASIS_AVATAR_USERNAME_LIVE: 'mint', OASIS_AVATAR_PASSWORD_LIVE: 'p
 const signedIn = (avatarType) => ({ isError: false, session: { jwtToken: 't' }, result: { avatarType } });
 
 function setup(answer, extra = {}) {
-  const state = { logins: [], time: 0, answer };
-  state.ready = createMintAccountCheck({
-    env, now: () => state.time,
+  const { FakeRedis } = require('./helpers');
+  const state = { logins: [], answer, redis: new FakeRedis() };
+  state.instance = () => createMintAccountCheck({
+    env, pollMs: 5, getRedis: async () => state.redis,
     createClient: (baseUrl) => ({ auth: { login: async (c) => { state.logins.push({ baseUrl, ...c }); return typeof state.answer === 'function' ? state.answer() : state.answer; } } }),
     ...extra
   });
+  state.ready = state.instance();
   return state;
 }
 
 test('a Wizard is recognised in each form OASIS returns, and nothing else is', () => {
-  for (const type of ['Wizard', 'wizard', { name: 'Wizard', value: 0 }, { value: 'Wizard' }]) assert.strictEqual(isWizard({ avatarType: type }), true);
+  for (const type of ['Wizard', 'wizard', { value: 'Wizard', name: 'Wizard' }, { name: 'Wizard', value: 0 }, { value: 'Wizard' }]) assert.strictEqual(isWizard({ avatarType: type }), true);
   assert.strictEqual(isWizard({ AvatarType: { Name: 'Wizard' } }), true);
   for (const type of ['User', { name: 'User', value: 1 }, 0, null, undefined, '']) assert.strictEqual(isWizard({ avatarType: type }), false);
   assert.strictEqual(isWizard(null), false);
 });
 
-test('a Wizard mint account opens the shop, and the answer is shared and kept for five minutes', async () => {
-  const s = setup(signedIn('Wizard'));
-  assert.deepStrictEqual(await Promise.all([s.ready(), s.ready()]), [true, true]);
-  s.time = 299999;
-  assert.strictEqual(await s.ready(), true);
+test('a Wizard mint account opens the shop: one sign-in for every caller and server, kept for five minutes', async () => {
+  const s = setup(() => new Promise((resolve) => setTimeout(() => resolve(signedIn('Wizard')), 20)));
+  const other = s.instance();
+  assert.deepStrictEqual(await Promise.all([s.ready(), s.ready(), other()]), [true, true, true]);
+  assert.strictEqual(await s.instance()(), true);
   assert.deepStrictEqual(s.logins, [{ baseUrl: 'https://api.test', username: 'mint', password: 'p' }]);
-  s.time = 300000;
-  await s.ready();
-  assert.strictEqual(s.logins.length, 2);
+  assert.strictEqual(await s.redis.ttl('mint_account_ok'), 300);
+  assert.strictEqual(await s.redis.get('mint_account_ok:lock'), null);
 });
 
 test('any other answer keeps the shop closed, and is checked again after 30 seconds', async () => {
@@ -40,14 +41,20 @@ test('any other answer keeps the shop closed, and is checked again after 30 seco
     assert.strictEqual(await s.ready(), false);
     s.answer = signedIn('Wizard');
     assert.strictEqual(await s.ready(), false);
-    s.time = 30000;
+    assert.strictEqual(await s.redis.ttl('mint_account_ok'), 30);
+    await s.redis.del('mint_account_ok'); // the 30 seconds have passed
     assert.strictEqual(await s.ready(), true);
   }
 });
 
-test('missing settings and a sign-in that hangs keep the shop closed', async () => {
+test('missing settings, a sign-in that hangs, another server that never answers and no Redis keep the shop closed', async () => {
   assert.strictEqual(await setup(signedIn('Wizard'), { env: {} }).ready(), false);
   assert.strictEqual(await setup(() => new Promise(() => {}), { timeoutMs: 20 }).ready(), false);
+  const stuck = setup(signedIn('Wizard'), { timeoutMs: 20 });
+  await stuck.redis.set('mint_account_ok:lock', '1');
+  assert.strictEqual(await stuck.ready(), false);
+  assert.strictEqual(stuck.logins.length, 0);
+  assert.strictEqual(await setup(signedIn('Wizard'), { getRedis: async () => { throw new Error('down'); } }).ready(), false);
 });
 
 for (const name of ['create-sol-order', 'createPayment', 'gift-order']) {

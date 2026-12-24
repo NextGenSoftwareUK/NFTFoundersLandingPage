@@ -2343,7 +2343,8 @@ function initStripe() {
 
 // ── MODAL OPEN/CLOSE ──
 function openModal(tier) {
-  if (!MINT_OPEN) {
+  // A buyer who has already paid can always come back to finish, even while new orders are closed.
+  if (!MINT_OPEN && !loadFiatSession() && !loadSolPayment()?.signature) {
     const modal = document.getElementById('comingSoonModal');
     modal.style.display = 'flex';
     document.body.style.overflow = 'hidden';

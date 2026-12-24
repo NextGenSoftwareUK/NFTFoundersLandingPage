@@ -590,6 +590,7 @@ document.getElementById('main-content').addEventListener('click', (ev) => {
   else if (action === 'delete-order') deleteOrder(id, place);
   else if (action === 'mark-minted') markMinted(id);
   else if (action === 'retry-mint') retryMint(id);
+  else if (action === 'mint-paid') mintPaid(id, t);
   else if (action === 'copy-emails') copyEmails(JSON.parse(emails));
   else if (action === 'override') openOverrideModal(email);
   else if (action === 'remove-email') removeWaitlistEmail(email);
@@ -849,6 +850,20 @@ async function retryMint(orderId) {
     const data = await res.json().catch(() => ({}));
     if (res.status === 202) alert('The result is still unknown. Check the wallet on chain, then mark it minted or retry again.');
     else if (!res.ok) throw orderActionError(data, 'Retry failed');
+    await loadData();
+  } catch(e) { alert('Error: ' + e.message); await loadData(); }
+}
+
+// A paid order that never minted: the same request the buyer's page sends. The server allows one mint per order.
+async function mintPaid(orderId, button) {
+  if (!confirm(`Mint the NFT for paid order ${orderId} now? It can take several minutes.`)) return;
+  button.disabled = true;
+  button.textContent = 'MINTING… UP TO 5 MINUTES';
+  try {
+    const res = await fetch('/api/oasis', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ orderId }) });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 202) alert('The result is not known yet. Check the wallet on chain, then decide.');
+    else if (!res.ok) throw orderActionError(data, 'Mint failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); await loadData(); }
 }

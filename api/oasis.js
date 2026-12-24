@@ -44,7 +44,6 @@ function getOasisClient() {
 async function ensurePlatformAuth(oasis) {
   const username = TEST_MODE ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE;
   const password = TEST_MODE ? process.env.OASIS_AVATAR_PASSWORD_TEST : process.env.OASIS_AVATAR_PASSWORD_LIVE;
-  console.log('[oasis] authenticating platform user:', username);
   const res = await oasis.auth.login({ username, password });
   if (res.isError || !res.session?.jwtToken) {
     throw new Error(`OASIS auth failed: ${res.message || 'no JWT token returned'}`);
@@ -288,13 +287,29 @@ async function handler(req, res) {
         mint: async (payload) => {
           const mintRes = await oasis.nft.mintNftAsync(payload);
           const nft = mintRes.result?.web3NFTs?.[0];
-          const ok = nft?.mintTransactionHash && !nft.mintTransactionHash.toLowerCase().includes('error');
-          if (mintRes.isError && !ok) {
-            const failure = new Error(mintRes.message || 'OASIS returned an error');
-            failure.refused = isClearRefusal(mintRes);
+          // OASIS mints to its own wallet, then sends the NFT to the buyer: both transactions are needed. An error next to
+          // both of them (a record that was not saved) does not undo the delivery.
+          const isTx = (hash) => typeof hash === 'string' && hash !== '' && !hash.toLowerCase().includes('error');
+          const made = isTx(nft?.mintTransactionHash);
+          if (!made || !isTx(nft?.sendNFTTransactionHash)) {
+            const failure = new Error(mintRes.message || 'OASIS did not confirm the mint and the delivery');
+            failure.refused = !made && isClearRefusal(mintRes);
+            failure.mintTx = made ? nft.mintTransactionHash : null;
             throw failure;
           }
-          return { txHash: nft?.mintTransactionHash || null, sendTx: nft?.sendNFTTransactionHash || null, raw: mintRes.raw };
+          return { txHash: nft.mintTransactionHash, sendTx: nft.sendNFTTransactionHash, raw: mintRes.raw };
+        },
+
+        onProblem: async (order, reason) => {
+          const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
+          if (!notifyTo.length) return;
+          await resendWithRetry({
+            from: process.env.EMAIL_FROM,
+            to: notifyTo,
+            subject: `Founder order needs attention: ${(TIERS[order.tier] || {}).label || order.tier}${testMode ? ' (test)' : ''}`,
+            html: `<p>Order ${escapeHtml(order.orderId)} is paid, but its NFT was not ${order.mintTx ? 'delivered to' : 'confirmed for'} the buyer.</p>` +
+              `<p>Status: ${escapeHtml(order.status)}<br>Reason: ${escapeHtml(reason || 'unknown')}</p><p>Open the admin page to decide what to do.</p>`
+          });
         },
 
         orderFields: () => {
@@ -349,7 +364,7 @@ async function handler(req, res) {
     return res.status(out.status).json(out.body);
   } catch (e) {
     console.error('OASIS handler error:', e);
-    return res.status(500).json({ error: e.message || 'Unknown error' });
+    return res.status(500).json({ error: 'Something went wrong. If you have paid, your payment is safe; please contact support.' });
   }
 }
 

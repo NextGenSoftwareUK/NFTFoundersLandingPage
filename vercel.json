@@ -2,7 +2,11 @@
   "functions": {
     "api/oasis.js": {
       "maxDuration": 300
-    }
+    },
+    "api/config.js": { "maxDuration": 30 },
+    "api/createPayment.js": { "maxDuration": 30 },
+    "api/create-sol-order.js": { "maxDuration": 30 },
+    "api/gift-order.js": { "maxDuration": 30 }
   },
   "crons": [
     {
