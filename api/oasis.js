@@ -6,6 +6,7 @@ const { mintPaidOrder, isClearRefusal, MINT_WAIT_SECONDS } = require("../lib/min
 const { TIERS } = require("../lib/tiers");
 const { escapeHtml } = require("../lib/escapeHtml");
 const { safeMessage } = require("../lib/mask");
+const { mailOwner } = require("../lib/ownerMail");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
@@ -301,11 +302,8 @@ async function handler(req, res) {
         },
 
         onProblem: async (order, reason) => {
-          const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
-          if (!notifyTo.length) return;
-          await resendWithRetry({
-            from: process.env.EMAIL_FROM,
-            to: notifyTo,
+          await mailOwner({
+            send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail }),
             subject: `Founder order needs attention: ${(TIERS[order.tier] || {}).label || order.tier}${testMode ? ' (test)' : ''}`,
             html: `<p>Order ${escapeHtml(order.orderId)} is paid, but its NFT was not ${order.mintTx ? 'delivered to' : 'confirmed for'} the buyer.</p>` +
               `<p>Status: ${escapeHtml(order.status)}<br>Reason: ${escapeHtml(reason || 'unknown')}</p><p>Open the admin page to decide what to do.</p>`

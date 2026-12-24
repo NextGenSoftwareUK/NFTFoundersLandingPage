@@ -6,12 +6,17 @@
     "api/config.js": { "maxDuration": 30 },
     "api/createPayment.js": { "maxDuration": 30 },
     "api/create-sol-order.js": { "maxDuration": 30 },
-    "api/gift-order.js": { "maxDuration": 30 }
+    "api/gift-order.js": { "maxDuration": 30 },
+    "api/reconcile-orders.js": { "maxDuration": 60 }
   },
   "crons": [
     {
       "path": "/api/sendEmail",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/reconcile-orders",
+      "schedule": "5-59/10 * * * *"
     }
   ],
   "headers": [

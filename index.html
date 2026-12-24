@@ -2192,7 +2192,7 @@ a:hover{filter:drop-shadow(0 0 8px rgba(0,229,255,1)) drop-shadow(0 0 20px rgba(
   let MINT_OPEN = false;
   let evmAddress = null;
   let giftOverridePrice = null; // null = no override, 0 = free, >0 = custom USD price
-  let _fiatSession = null; // { clientSecret, orderId, tier, wallet, email, paymentIntentId } — reused across retries; once paid it is also kept in sessionStorage
+  let _fiatSession = null; // { clientSecret, orderId, tier, wallet, email, paymentIntentId } — reused across retries; once paid it is also kept in localStorage
   let discountState = null; // { email, tier, code, priceUSD } once the emailed discount code is accepted
 
   async function loadConfig() {
@@ -2883,7 +2883,7 @@ const FIAT_PAYMENT_KEY = 'oasis_card_payment';
 
 function loadFiatSession() {
   try {
-    const p = JSON.parse(sessionStorage.getItem(FIAT_PAYMENT_KEY) || 'null');
+    const p = JSON.parse(localStorage.getItem(FIAT_PAYMENT_KEY) || 'null');
     return p && p.orderId && p.paymentIntentId ? p : null;
   } catch (e) {
     return null;
@@ -2891,13 +2891,13 @@ function loadFiatSession() {
 }
 
 function saveFiatSession(s) {
-  sessionStorage.setItem(FIAT_PAYMENT_KEY, JSON.stringify({
+  localStorage.setItem(FIAT_PAYMENT_KEY, JSON.stringify({
     orderId: s.orderId, paymentIntentId: s.paymentIntentId, tier: s.tier, wallet: s.wallet, email: s.email
   }));
 }
 
 function clearFiatSession() {
-  sessionStorage.removeItem(FIAT_PAYMENT_KEY);
+  localStorage.removeItem(FIAT_PAYMENT_KEY);
   _fiatSession = null;
 }
 
@@ -3006,6 +3006,12 @@ async function handleFiatPayment() {
       body: JSON.stringify({ paymentIntentId: session.paymentIntentId, orderId: fiatOrderId })
     });
     const verified = await verify.json().catch(() => ({}));
+    if (verify.status === 404) {
+      // The shop has closed this order (for example after a refund), so the saved payment ends here.
+      clearFiatSession();
+      errEl.textContent = `This order is closed. If you were charged, contact support before paying again. Payment reference: ${session.paymentIntentId}`;
+      return;
+    }
     if (!verify.ok || verified.success !== true) {
       errEl.textContent = (verified && verified.error) || 'The payment check did not finish. Click again to retry; you will not be charged again.';
       return;
@@ -3249,7 +3255,7 @@ async function connectOasisPhantom() {
 }
 
 // ── SOL CHECKOUT ──
-// The order and the payment signature are kept in sessionStorage until the mint succeeds.
+// The order and the payment signature are kept in localStorage until the mint succeeds, so closing the tab loses nothing.
 const SOL_PAYMENT_KEY = 'oasis_sol_payment';
 const SOL_UNPAID_ORDER_MS = 10 * 60 * 1000; // an unpaid order is reused well inside its 15-minute payment window
 const SOL_VERIFY_INTERVAL_MS = 3000;
@@ -3257,7 +3263,7 @@ const SOL_VERIFY_ATTEMPTS = 30; // about 90 seconds
 
 function loadSolPayment() {
   try {
-    const p = JSON.parse(sessionStorage.getItem(SOL_PAYMENT_KEY) || 'null');
+    const p = JSON.parse(localStorage.getItem(SOL_PAYMENT_KEY) || 'null');
     if (!p || !p.orderId) return null;
     if (!p.signature && Date.now() - p.createdAt > SOL_UNPAID_ORDER_MS) {
       clearSolPayment();
@@ -3270,11 +3276,11 @@ function loadSolPayment() {
 }
 
 function saveSolPayment(p) {
-  sessionStorage.setItem(SOL_PAYMENT_KEY, JSON.stringify(p));
+  localStorage.setItem(SOL_PAYMENT_KEY, JSON.stringify(p));
 }
 
 function clearSolPayment() {
-  sessionStorage.removeItem(SOL_PAYMENT_KEY);
+  localStorage.removeItem(SOL_PAYMENT_KEY);
 }
 
 // The transfer plus one memo holding the order id. The server settles a payment only

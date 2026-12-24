@@ -99,7 +99,7 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
     // Short waits run at once; long timeouts never fire.
     setTimeout: (fn, ms) => { if (ms < 10000) setImmediate(fn); return 0; },
     clearTimeout() {},
-    sessionStorage: {
+    localStorage: {
       getItem: (k) => (w.storage.has(k) ? w.storage.get(k) : null),
       setItem: (k, v) => { w.storage.set(k, String(v)); },
       removeItem: (k) => { w.storage.delete(k); }
