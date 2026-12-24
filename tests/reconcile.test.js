@@ -20,6 +20,7 @@ function setup(orders, { pages = [[]], verdict = { ok: true }, now = NOW, prefix
     await createHandler({
       env: prefix ? { TEST_MODE: 'true' } : {}, getRedis: async () => w.redis, now: () => w.now, toPublicKey: String,
       connectionFor: (cluster) => ({
+        getParsedTransaction: async () => ({ transaction: { message: { accountKeys: [{ pubkey: H.TREASURY }] } }, meta: { preBalances: [1], postBalances: [3] } }),
         getSignaturesForAddress: async (address, options, commitment) => { w.asked.push({ cluster, address, ...options, commitment }); return pages[w.asked.length - 1] || []; }
       }),
       verify: async (args) => { w.checked.push(args); return typeof verdict === 'function' ? verdict(args) : verdict; },
@@ -63,7 +64,7 @@ test('SOL that cannot settle its order is reported once and the order is kept', 
   const w = await setup([solOrder()], { pages: [[paidTx('o-sol')], [paidTx('o-sol')]], verdict: { ok: false, error: 'Payment was made after the window closed' } });
   await w.run(); await w.run();
   assert.equal(w.mails.length, 1);
-  assert.match(w.mails[0].html, /window closed \(sig-o-sol\)/);
+  assert.match(w.mails[0].html, /window closed\. sig-o-sol: received 0\.000000002 SOL \(the order&#39;s price is 0\.000000005 SOL\)/);
   assert.equal((await w.order('o-sol')).status, 'pending');
   assert.equal(await w.redis.ttl('order:o-sol'), -1);
 });
@@ -147,7 +148,7 @@ test('a second payment for a settled order is reported once', async () => {
   const w = await setup([solOrder({ status: 'minted', used: true, signature: 'sig-o-sol' })], { pages: [[paidTx('o-sol'), paidTx('o-sol', { signature: 'twice' })], [paidTx('o-sol', { signature: 'twice' })]] });
   await w.run(); await w.run();
   assert.equal(w.mails.length, 1);
-  assert.match(w.mails[0].html, /refund the extra one: twice/);
+  assert.match(w.mails[0].html, /twice: received 0\.000000002 SOL/);
   assert.equal(w.checked.length, 0);
   assert.equal((await w.order('o-sol')).status, 'minted');
 });

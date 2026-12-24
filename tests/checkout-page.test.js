@@ -82,9 +82,9 @@ function openPage(w, { field = BUYER, connected = BUYER, email = 'buyer@example.
     async confirmTransaction() { return { value: { err: null } }; }
     async getTransaction() { return { meta: { err: null, preBalances: [], postBalances: [] } }; }
     async getSignatureStatus(sig) {
-      return { value: sig in w.statuses ? w.statuses[sig] : { confirmationStatus: 'confirmed', err: null } };
+      return { context: { slot: w.statusSlot ?? 9000 }, value: sig in w.statuses ? w.statuses[sig] : { confirmationStatus: 'confirmed', err: null } };
     }
-    async getBlockHeight() { return w.blockHeight; }
+    async getEpochInfo() { return { absoluteSlot: 9000, blockHeight: w.blockHeight }; }
   }
   class Transaction {
     constructor() { this.instructions = []; }
@@ -341,7 +341,7 @@ test('a mint that is being confirmed keeps the stored payment, so the next click
   await openPage(w).click();
   assert.equal(w.orders.length, 1, 'a second order was created');
   assert.equal(w.sent.length, 1, 'a second payment was sent');
-  assert.equal(w.storage.size, 0);
+  assert.equal(storedPayment(w), null);
 });
 
 // ---- a payment is remembered before it is sent, so nobody pays twice ----
@@ -352,7 +352,7 @@ test('a send that fails after signing keeps the payment, and the next click neve
   w.sendFails = 'network lost';
   await openPage(w).click();
   assert.equal(w.signed.length, 1);
-  assert.equal(JSON.parse([...w.storage.values()][0]).signature, SIG(1));
+  assert.equal(JSON.parse(w.storage.get('oasis_sol_payment')).signature, SIG(1));
 
   arrived = true; // it had reached the chain after all
   await openPage(w, { tab: new Map() }).click();
@@ -363,7 +363,7 @@ test('a send that fails after signing keeps the payment, and the next click neve
 test('the payment is stored before it is sent, so closing the tab during the send loses nothing', async () => {
   const w = makeWorld();
   let stored = null;
-  Object.defineProperty(w, 'sendFails', { get() { stored = [...w.storage.values()][0]; return null; } });
+  Object.defineProperty(w, 'sendFails', { get() { stored = w.storage.get('oasis_sol_payment'); return null; } });
   await openPage(w).click();
   assert.equal(JSON.parse(stored).signature, SIG(1));
 });
@@ -409,4 +409,83 @@ test('a sold-out tier stays open for a buyer who has already paid for it', () =>
     vm.runInContext(pageFunction('checkMintCounts') + 'checkMintCounts();', ctx);
     assert.equal(btn.disabled, disabled);
   }
+});
+
+const storedPayment = (w) => JSON.parse(w.storage.get('oasis_sol_payment') || 'null');
+
+test('an answer that is not the shop\'s own refusal keeps the payment', async () => {
+  for (const answer of [{ status: 403, body: {} }, { status: 408, body: {} }, { status: 429, body: { success: false } }, { status: 400, body: {} }]) {
+    let settled = false;
+    const w = makeWorld(() => (settled ? ok() : answer));
+    const page = openPage(w);
+    await page.click();
+    assert.equal(storedPayment(w).signature, SIG(1), String(answer.status));
+    settled = true;
+    await page.click();
+    assert.equal(w.signed.length, 1);
+    assert.deepEqual(mintedWith(w), [['order-1', SIG(1)]]);
+  }
+});
+
+test('the shop\'s own refusal ends the payment and sends the buyer to support', async () => {
+  for (const status of [400, 404, 409]) {
+    const w = makeWorld(() => ({ status, body: { success: false, error: 'no' } }));
+    const page = openPage(w);
+    await page.click();
+    assert.equal(storedPayment(w), null);
+    assert.match(page.error(), /Contact support before paying again/);
+  }
+});
+
+test('a tab holding an expired payment never deletes the newer payment of another tab', async () => {
+  const w = makeWorld(() => pending());
+  w.statuses[SIG(1)] = null;
+  await openPage(w).click();                    // stored and sent; not expired yet
+  const newer = { ...storedPayment(w), signature: SIG(9) };
+  const late = openPage(w, { tab: new Map() });
+  w.blockHeight = 2000;
+  const verify = w.verify;
+  w.verify = (...a) => { w.storage.set('oasis_sol_payment', JSON.stringify(newer)); return verify(...a); };
+  await late.click();
+  assert.equal(storedPayment(w).signature, SIG(9));
+  assert.match(late.error(), /another tab/);
+});
+
+test('a copied tab cannot pay an order that another tab has finished', async () => {
+  const w = makeWorld();
+  w.whileSigning = async () => { throw new Error('User rejected the request'); };
+  await openPage(w).click();
+  const copy = new Map(w.tab);
+  w.whileSigning = null;
+  await openPage(w).click();
+  assert.equal(w.minted.length, 1);
+  await openPage(w, { tab: copy }).click();
+  assert.equal(w.orders.length, 2, 'the finished order was paid again');
+  assert.equal(w.minted[1][0], 'order-2');
+});
+
+test('a missing payment is not trusted from a server that is behind, nor a failure that is not final', async () => {
+  for (const set of [(w) => { w.statuses[SIG(1)] = null; w.statusSlot = 8999; }, (w) => { w.statuses[SIG(1)] = { confirmationStatus: 'confirmed', err: {} }; }]) {
+    const w = makeWorld(() => pending());
+    w.blockHeight = 2000;
+    set(w);
+    await openPage(w).click();
+    await openPage(w).click();
+    assert.equal(w.signed.length, 1);
+  }
+});
+
+test('too little SOL is explained after a short check, and the payment is kept until it has expired', async () => {
+  const w = makeWorld(() => pending());
+  w.sendFails = 'Transaction simulation failed: insufficient lamports 1, need 2';
+  w.statuses[SIG(1)] = null;
+  const page = openPage(w);
+  await page.click();
+  assert.match(page.error(), /not have enough SOL/);
+  assert.equal(w.verifies.length, 5);
+  assert.equal(storedPayment(w).signature, SIG(1));
+  w.blockHeight = 2000;
+  await page.click();
+  assert.match(page.error(), /no SOL was taken/);
+  assert.equal(storedPayment(w), null);
 });
