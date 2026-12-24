@@ -33,7 +33,7 @@ function setup(nft) {
 const paid = { orderId: 'o1', type: 'card', tier: 'supporter', status: 'paid', used: false, wallet: H.BUYER, email: 'buyer@example.com', priceUSD: 149, createdAt: Date.now() };
 
 test('a refused mint answers with fixed text, not the provider message', async () => {
-  const world = setup(async () => ({ isError: true, message: DETAIL, statusCode: 400 }));
+  const world = setup(async () => ({ isError: true, message: DETAIL, statusCode: 403 }));
   await world.redis.set('order:o1', JSON.stringify(paid));
   const res = await quiet(() => send(world.handler('api/oasis.js'), { orderId: 'o1' }));
   assert.equal(res.code, 500);

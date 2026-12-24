@@ -119,7 +119,7 @@ test('the activation record is saved at registration, holds no password, and the
 });
 
 test('an avatar created on a failed attempt gets its link once the order is minted', async () => {
-  const world = setup({ failMints: 1, failStatus: 400 });
+  const world = setup({ failMints: 1, failStatus: 403 });
   await put(world, order());
   const handler = world.handler('api/oasis.js');
   const first = await send(handler, { orderId: 'o1' });
