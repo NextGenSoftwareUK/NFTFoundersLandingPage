@@ -1,5 +1,6 @@
 const { getRedis } = require('../lib/redisClient');
-const { SALES_PAUSED, refuseWhenPaused } = require('../lib/sales');
+const { SALES_PAUSED, refuseWhenPaused, refuseWhenCannotMint } = require('../lib/sales');
+const { mintAccountReady } = require('../lib/mintAccount');
 const { keyPrefix } = require('../lib/serverConfig');
 const { claimGift } = require('../lib/gift');
 const { sendMail } = require('../lib/mailer');
@@ -10,6 +11,7 @@ function createHandler(deps = {}) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'POST') return res.status(405).end();
     if (refuseWhenPaused(deps.salesPaused, res)) return;
+    if (await refuseWhenCannotMint(deps.mintReady, res)) return;
     try {
       const redis = await (deps.getRedis || getRedis)();
       const out = await claimGift({
@@ -23,5 +25,5 @@ function createHandler(deps = {}) {
   };
 }
 
-module.exports = createHandler({ salesPaused: SALES_PAUSED });
+module.exports = createHandler({ salesPaused: SALES_PAUSED, mintReady: mintAccountReady });
 module.exports.createHandler = createHandler;

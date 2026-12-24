@@ -25,6 +25,9 @@ process.env.STRIPE_SECRET_KEY_LIVE = 'sk_live_fake';
 process.env.STRIPE_SECRET_KEY_TEST = 'sk_test_fake';
 process.env.TREASURY_WALLET_SOL = TREASURY;
 process.env.REDIS_URL = 'redis://fake.invalid:6379';
+process.env.OASIS_API_URL_LIVE = 'https://oasis.invalid';
+process.env.OASIS_AVATAR_USERNAME_LIVE = 'mint-account';
+process.env.OASIS_AVATAR_PASSWORD_LIVE = 'fake';
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -193,7 +196,15 @@ class FakePublicKey {
 const fakeWeb3Module = { Connection: FakeConnection, PublicKey: FakePublicKey, LAMPORTS_PER_SOL: 1e9 };
 
 // ---- install the stand-ins before any handler is required ----
-const stubs = { redis: fakeRedisModule, stripe: FakeStripe, '@solana/web3.js': fakeWeb3Module };
+class FakeOASISClient {
+  constructor() {
+    this.auth = { login: async () => ({ isError: false, session: { jwtToken: 't' }, result: { avatarType: 'Wizard' } }) };
+  }
+}
+const stubs = {
+  redis: fakeRedisModule, stripe: FakeStripe, '@solana/web3.js': fakeWeb3Module,
+  '@oasisomniverse/web4-api': { OASISClient: FakeOASISClient }
+};
 for (const [name, exports] of Object.entries(stubs)) {
   const id = `stub:${name}`;
   const m = new Module(id);

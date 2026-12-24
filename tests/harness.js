@@ -45,7 +45,7 @@ function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = fals
         world.links.push({ method, url, body: options.body });
         return world.refuseLink ? { isError: true, message: world.refuseLink } : { isError: false };
       } };
-      this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' } }) };
+      this.auth = { login: async () => (world.failLogin ? { isError: true, message: 'login failed' } : { isError: false, session: { jwtToken: 't', avatarId: 'platform' }, result: { avatarType: world.mintAccountType || 'Wizard' } }) };
       this.avatar = {
         getByEmail: async () => (world.noAvatar ? { statusCode: 404 } : { result: { avatarId: 'buyer-avatar', username: 'buyer' } }),
         register: async () => (world.canRegister ? { result: { avatarId: 'new-avatar', username: 'newbuyer' } } : { isError: true, message: 'registration disabled in tests' }),
