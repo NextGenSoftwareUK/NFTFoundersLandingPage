@@ -85,7 +85,7 @@ test('the last place in a tier mints and fills it', async () => {
 });
 
 test('a failed mint releases its place and the order can be retried', async () => {
-  const { world, oasis } = await setup(paidOrder(), {}, { failMints: 1, failStatus: 400 });
+  const { world, oasis } = await setup(paidOrder(), {}, { failMints: 1, failStatus: 403 });
   const first = await call(oasis, { orderId: 'o1', payload: { MetaData: { orderId: 'o1' } } });
   assert.equal(first.code, 500);
   assert.ok(['0', null].includes(await world.redis.get('mint_count:supporter')));

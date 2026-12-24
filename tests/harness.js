@@ -63,7 +63,7 @@ function makeWorld({ failMints = 0, failStatus, throwMints = 0, failLogin = fals
           world.mints.push(JSON.parse(JSON.stringify(payload)));
           await sleep(10);
           if (world.throwMints > 0) { world.throwMints--; throw new Error('network timeout'); }
-          if (world.failMints > 0) { world.failMints--; return { isError: true, message: 'mint failed', statusCode: world.failStatus }; }
+          if (world.failMints > 0) { world.failMints--; return { isError: true, message: 'mint failed', statusCode: world.failStatus, raw: world.failRaw }; }
           return { isError: false, result: { web3NFTs: [{ mintTransactionHash: `tx${world.mints.length}` }] }, raw: {} };
         }
       };
