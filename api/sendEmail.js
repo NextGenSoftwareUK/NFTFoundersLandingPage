@@ -83,7 +83,10 @@ async function drainQueue(res) {
     }
   }
 
-  if (results.held) await redisClient.expire(`${P}email-queue-held`, 30 * 24 * 60 * 60);
+  if (results.held) {
+    await redisClient.expire(`${P}email-queue-held`, 30 * 24 * 60 * 60);
+    console.warn(`[sendEmail] ${results.held} queued email(s) older than 24 hours held, not sent`);
+  }
   results.remaining = await redisClient.lLen(`${P}email-queue`);
   return res.status(200).json({ success: true, ...results });
 }
@@ -166,6 +169,11 @@ async function handleActivate(req, res) {
   }
 
   const { username, avatarId } = record;
+  // A link made before the account was last activated no longer works.
+  const activatedAt = Number(await redisClient.get(`${P}avatar-activated:${avatarId}`) || 0);
+  if (activatedAt && !(Number(record.createdAt) > activatedAt)) {
+    return res.status(404).json({ error: "Activation link has expired or already been used. Please contact support." });
+  }
   if (!username || !avatarId) {
     console.log('[activate] incomplete record — username:', !!username, 'avatarId:', !!avatarId);
     return res.status(500).json({ error: "Incomplete activation record — please contact support" });
@@ -254,6 +262,8 @@ async function handleActivate(req, res) {
     : null;
   console.log('[activate] jwtToken set:', !!portalAvatar?.jwtToken);
 
+  // Kept as long as any earlier link could still be stored.
+  await redisClient.set(`${P}avatar-activated:${avatarId}`, String(Date.now()), { EX: ACTIVATION_TTL_SECONDS });
   await redisClient.del(`${P}avatar-activation:${key}`);
   console.log('[activate] success — redis key deleted');
 
@@ -280,11 +290,33 @@ async function handleResendActivation(req, res) {
   const done = () => res.status(200).json({ success: true });
 
   const redisClient = await ensureRedis();
+  // At most 10 requests per caller every 10 minutes, checked before any order is read.
+  const caller = String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || 'unknown').trim();
+  const callerKey = `${P}resend-activation-caller:${crypto.createHash('sha256').update(caller).digest('hex')}`;
+  await redisClient.set(callerKey, '0', { NX: true, EX: 600 });
+  const calls = await redisClient.incr(callerKey);
+  // A count of 1 here means the key expired after the set above, so it needs its expiry again.
+  if (calls === 1) await redisClient.expire(callerKey, 600);
+  if (calls > 10) {
+    return res.status(429).json({ error: 'Too many requests. Please try again in a few minutes.' });
+  }
   const isShopAvatar = await shopAvatar(redisClient, email);
   if (!isShopAvatar) return done();
   // At most one link per address every 10 minutes.
   const cooldown = `${P}resend-activation:${crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex')}`;
   if ((await redisClient.set(cooldown, '1', { NX: true, EX: 600 })) !== 'OK') return done();
+
+  // A failure gives the usual answer and releases the limit, so the buyer can ask again.
+  try {
+    await sendActivationLink(redisClient, email, isShopAvatar);
+  } catch (e) {
+    await redisClient.del(cooldown);
+    console.error('[sendEmail] activation link not sent:', e.message);
+  }
+  return done();
+}
+
+async function sendActivationLink(redisClient, email, isShopAvatar) {
 
   // Look up the username using the Wizard JWT
   const wizardAuthRes = await fetch(`${OASIS_API_URL}/api/avatar/authenticate`, {
@@ -293,7 +325,7 @@ async function handleResendActivation(req, res) {
     body: JSON.stringify({ username: process.env.TEST_MODE === 'true' ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE, password: process.env.TEST_MODE === 'true' ? process.env.OASIS_AVATAR_PASSWORD_TEST : process.env.OASIS_AVATAR_PASSWORD_LIVE })
   });
   if (!wizardAuthRes.ok) throw new Error("Wizard auth failed");
-  const wizardData = await wizardAuthRes.json();
+  const wizardData = await wizardAuthRes.json().catch(() => null);
   const wizardJwt = wizardData?.result?.result?.jwtToken ?? wizardData?.result?.jwtToken;
   if (!wizardJwt) throw new Error("No wizard JWT");
 
@@ -302,11 +334,11 @@ async function handleResendActivation(req, res) {
     headers: { "Authorization": `Bearer ${wizardJwt}` }
   });
   if (!avatarRes.ok) throw new Error(`Avatar lookup failed: HTTP ${avatarRes.status}`);
-  const avatarData = await avatarRes.json();
+  const avatarData = await avatarRes.json().catch(() => null);
   const avatar = avatarData?.result?.result ?? avatarData?.result ?? null;
   const username = avatar?.username;
   const avatarId = avatar?.id || avatar?.avatarId;
-  if (!username || !isShopAvatar(avatarId)) return done();
+  if (!username || !isShopAvatar(avatarId)) return;
 
   // Store fresh activation record
   const activationKey = crypto.randomUUID();
@@ -336,9 +368,7 @@ async function handleResendActivation(req, res) {
         <p style="color:#6a80a8;font-size:11px;margin:0">OASIS · Founder Access Program</p>
       </div>
     `
-  }).catch((e) => console.error('[sendEmail] activation email not sent:', e.message));
-
-  return done();
+  });
 }
 
 async function handler(req, res) {
