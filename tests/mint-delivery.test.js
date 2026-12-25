@@ -135,3 +135,46 @@ test('a buyer who has paid can reopen the shop while new orders are closed', () 
   assert.equal(closed(false, { paymentIntentId: 'pi_1' }, null), false);
   assert.equal(closed(false, null, { signature: 's1' }), false);
 });
+
+test('a mint keeps the mint address on the order and reports the sale; a failed report changes nothing for the buyer', async () => {
+  const mintAddress = 'So11111111111111111111111111111111111111112';
+  for (const reportFails of [false, true]) {
+    const world = makeWorld();
+    world.mintReply = reply('MINTTX', 'SENDTX');
+    world.mintReply.result.web3NFTs[0].nftTokenAddress = mintAddress;
+    const { oasis } = await setup(world);
+    process.env.OASIS_SHOP_KEY_LIVE = 'k'.repeat(40);
+    const sales = [];
+    global.fetch = async (url, init) => {
+      if (!String(url).endsWith('/api/founders/sales')) return world.fetch(url, init);
+      sales.push(JSON.parse(init.body));
+      if (reportFails) throw new Error('down');
+      return { ok: true, status: 200, json: async () => ({ isError: false, result: true }) };
+    };
+    try {
+      const res = await call(oasis, { orderId: 'o1' });
+      assert.equal(res.code, 200);
+      assert.equal((await readOrder(world)).mintAddress, mintAddress);
+      assert.equal(sales.length, 1);
+      assert.equal(sales[0].mintAddress, mintAddress);
+      assert.equal(await world.redis.get('sale_reported:o1') === null, reportFails);
+    } finally {
+      delete process.env.OASIS_SHOP_KEY_LIVE;
+    }
+  }
+});
+
+test('a retry that mints again with no address drops the earlier address; an admin can enter one', async () => {
+  const mintAddress = 'So11111111111111111111111111111111111111112';
+  const world = makeWorld();
+  world.mintReply = reply('NEWTX', 'SENDTX');
+  const { oasis, config } = await setup(world);
+  const past = Date.now() - (MINT_LOCK_TTL_SECONDS + 1) * 1000;
+  await world.redis.set('order:o1', JSON.stringify({ ...paidOrder(), status: 'mint_unknown', mintAddress, mintUnknownAt: past }));
+  assert.equal((await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true })).code, 200);
+  assert.equal((await readOrder(world)).mintAddress, undefined);
+  await world.redis.del('mintlock:o1'); // held for a while after a mint
+  assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress: 'bad' })).code, 400);
+  assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress, confirmed: true })).code, 200);
+  assert.equal((await readOrder(world)).mintAddress, mintAddress);
+});

@@ -64,6 +64,7 @@
         ['PAID AT',            escapeHtml(fmt(o.paidAt))],
         ['MINT TX',            solscan(o.mintTx)],
         ['SEND TX',            solscan(o.sendTx)],
+        ['MINT ADDRESS',       cell(o.mintAddress)],
         ['SOL PRICE AT ORDER', o.solPriceUSD ? `$${escapeHtml(Number(o.solPriceUSD).toLocaleString())}` : '—'],
         ['AVATAR ID',          cell(o.avatarId)],
         ['AVATAR CREATED',     o.avatarCreated != null ? escapeHtml(String(o.avatarCreated)) : '—'],
@@ -108,6 +109,7 @@
               ${walletCheck}
               <div style="margin-top:14px;text-align:right;">
                 ${decision ? `<button data-action="mark-minted" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(0,204,68,.1);border:1px solid rgba(0,204,68,.3);color:#00cc44;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✓ MARK MINTED</button>${o.mintTx ? '' : `<button data-action="retry-mint" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(240,165,0,.1);border:1px solid rgba(240,165,0,.3);color:#f0a500;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">↻ RETRY MINT</button>`}` : ''}
+                ${o.status === 'minted' && !o.mintAddress ? `<button data-action="set-mint-address" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(240,165,0,.1);border:1px solid rgba(240,165,0,.3);color:#f0a500;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">SET MINT ADDRESS</button>` : ''}
                 ${o.status === 'paid' ? `<button data-action="mint-paid" data-id="${escapeHtml(o.orderId)}" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(240,165,0,.1);border:1px solid rgba(240,165,0,.3);color:#f0a500;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">↻ MINT NOW</button>` : ''}
                 ${decision
                   ? `<button data-action="delete-order" data-id="${escapeHtml(o.orderId)}" data-place="keep" title="The tier keeps counting this place (the NFT exists, or it is not clear)" style="padding:7px 18px;margin-right:8px;border-radius:7px;background:rgba(255,50,50,.1);border:1px solid rgba(255,50,50,.3);color:#ff6b6b;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✕ DELETE · KEEP PLACE</button><button data-action="delete-order" data-id="${escapeHtml(o.orderId)}" data-place="release" title="Only when the wallet on chain shows no NFT for this order" style="padding:7px 18px;border-radius:7px;background:rgba(255,50,50,.1);border:1px solid rgba(255,50,50,.3);color:#ff6b6b;font-family:'Orbitron',sans-serif;font-size:10px;font-weight:700;letter-spacing:.1em;cursor:pointer;">✕ DELETE · RELEASE PLACE</button>`

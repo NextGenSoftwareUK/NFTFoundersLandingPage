@@ -589,6 +589,7 @@ document.getElementById('main-content').addEventListener('click', (ev) => {
   if (action === 'toggle-detail') toggleDetail(id);
   else if (action === 'delete-order') deleteOrder(id, place);
   else if (action === 'mark-minted') markMinted(id);
+  else if (action === 'set-mint-address') setMintAddress(id);
   else if (action === 'retry-mint') retryMint(id, t);
   else if (action === 'mint-paid') mintPaid(id, t);
   else if (action === 'copy-emails') copyEmails(JSON.parse(emails));
@@ -817,9 +818,15 @@ async function deleteOrder(orderId, place) {
       : `Delete order ${orderId}?\n\nThis removes it from Redis only — the on-chain NFT is unaffected.`;
   if (!confirm(question)) return;
   try {
-    const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: sessionPw, action: 'delete-order', orderId, place }) });
-    const data = await res.json().catch(() => ({}));
+    const send = (extra) => fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: sessionPw, action: 'delete-order', orderId, place, ...extra }) });
+    let res = await send();
+    let data = await res.json().catch(() => ({}));
+    if (data.confirmUnreported) {
+      if (!confirm(`${data.error}\n\nDelete order ${orderId} anyway?`)) return;
+      res = await send({ confirmUnreported: true });
+      data = await res.json().catch(() => ({}));
+    }
     if (!res.ok) throw orderActionError(data, 'Delete failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
@@ -837,6 +844,24 @@ async function markMinted(orderId) {
     if (data.confirmation === 'failed') {
       alert(`Order ${orderId} is closed as minted, but the confirmation email to the buyer could not be sent. Send it again with the resend-confirmation action (docs/email-resilience.md).`);
     }
+    await loadData();
+  } catch(e) { alert('Error: ' + e.message); }
+}
+
+async function setMintAddress(orderId) {
+  const mintAddress = prompt(`Mint address of the NFT for order ${orderId} (read it from its mint transaction on chain):`);
+  if (!mintAddress || !mintAddress.trim()) return;
+  try {
+    const send = (extra) => fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: sessionPw, action: 'set-mint-address', orderId, mintAddress: mintAddress.trim(), ...extra }) });
+    let res = await send();
+    let data = await res.json().catch(() => ({}));
+    if (data.confirmAddress) {
+      if (!confirm(`${data.error}\n\nA wrong address gives the allowance to the wrong NFT. Save ${mintAddress.trim()} anyway?`)) return;
+      res = await send({ confirmed: true });
+      data = await res.json().catch(() => ({}));
+    }
+    if (!res.ok) throw orderActionError(data, 'Saving the mint address failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }
 }

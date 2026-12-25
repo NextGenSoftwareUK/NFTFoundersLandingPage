@@ -3,9 +3,10 @@ const { SALES_PAUSED } = require('../lib/sales');
 const { mintAccountReady } = require('../lib/mintAccount');
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
-const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
+const { markOrderMinted, setMintAddress, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 const { sendOrderConfirmation } = require('../lib/confirmationEmail');
 const { solanaCluster } = require('../lib/serverConfig');
+const { reportSale, ADDRESS } = require('../lib/saleReport');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -71,6 +72,7 @@ async function handler(req, res) {
       }
       const out = await markOrderMinted({ redis, prefix: P, orderId, mintTx: mintTx || null });
       if (out.status === 200) {
+        await reportSale({ redis, prefix: P, order: out.order });
         // The buyer gets the same confirmation as after a public mint; the admin page reports a failed send.
         try {
           out.body.confirmation = (await sendOrderConfirmation({ redis, prefix: P, order: out.order, testMode: TEST_MODE })) ? 'sent' : 'no-email';
@@ -132,11 +134,25 @@ async function handler(req, res) {
       return res.json({ success: true });
     }
 
+    // For a minted order whose address could not be found: the admin reads it from the chain and enters it.
+    if (action === 'set-mint-address') {
+      const { orderId, mintAddress, confirmed } = req.body;
+      if (!orderId || typeof mintAddress !== 'string' || !ADDRESS.test(mintAddress)) {
+        return res.status(400).json({ error: 'orderId and a mint address are required' });
+      }
+      const out = await setMintAddress({
+        redis, prefix: P, orderId, mintAddress, confirmed: confirmed === true,
+        connection: () => require('../lib/verifySolTx').solHistoryConnection(solanaCluster())
+      });
+      if (out.status === 200) out.body.sale = await reportSale({ redis, prefix: P, order: out.order });
+      return res.status(out.status).json(out.body);
+    }
+
     if (action === 'delete-order') {
-      const { orderId, place } = req.body;
+      const { orderId, place, confirmUnreported } = req.body;
       if (!orderId) return res.status(400).json({ error: 'orderId required' });
       // An order whose mint outcome is unknown needs place: 'release' or 'keep' (see lib/mint.js).
-      const out = await deleteOrder({ redis, prefix: P, orderId, place });
+      const out = await deleteOrder({ redis, prefix: P, orderId, place, confirmUnreported: confirmUnreported === true });
       return res.status(out.status).json(out.body);
     }
 
