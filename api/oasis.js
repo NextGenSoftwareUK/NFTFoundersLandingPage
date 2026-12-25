@@ -264,6 +264,7 @@ async function handler(req, res) {
             throw nothingMinted(`We could not find or create your OASIS avatar, so nothing was minted. Your payment is safe; please contact support. ${state.avatarProvision.warning || ''}`);
           }
           state.buyer = { buyerAvatar, buyerAvatarId, createdNewAvatar };
+          state.order = order;
           // Saved as soon as the avatar exists: a later attempt finds the avatar and could not make this again.
           // It is kept on the order, so whichever attempt mints sends the buyer the activation link.
           if (createdNewAvatar) {
@@ -275,6 +276,8 @@ async function handler(req, res) {
             });
             order.avatarActivationKey = activationKey;
             order.avatarActivationUrl = activationUrl;
+            order.avatarCreated = true;
+            order.avatarId = buyerAvatarId;
           }
           await linkBuyerWallet(oasis, { avatarId: buyerAvatarId, wallet: order.wallet });
           payload.MintedByAvatarId = buyerAvatarId;
@@ -318,7 +321,8 @@ async function handler(req, res) {
           const { buyerAvatarId, createdNewAvatar } = state.buyer;
           return {
             avatarId: buyerAvatarId,
-            avatarCreated: createdNewAvatar,
+            // A later attempt finds the avatar an earlier one created: that still counts as created by the shop.
+            avatarCreated: createdNewAvatar || (state.order.avatarCreated === true && state.order.avatarId === buyerAvatarId),
             avatarProvisionWarning: state.avatarProvision.warning || null
           };
         },

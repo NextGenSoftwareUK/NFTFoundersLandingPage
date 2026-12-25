@@ -114,3 +114,9 @@ Response:
 ```json
 { "success": true, "sent": 3, "failed": 0, "remaining": 0 }
 ```
+
+---
+
+## Resend activation
+
+`{ "action": "resend-activation", "email": "..." }` (the portal's activate page) emails a fresh link to that address when one of the shop's orders created an avatar for it, at most once every 10 minutes. The answer is the same for every address, and the account changes only when the link is used.
