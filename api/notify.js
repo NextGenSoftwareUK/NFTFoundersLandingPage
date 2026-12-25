@@ -1,4 +1,4 @@
-const { guardRoute } = require('../lib/testCopy');
+const { guardRoute, mailFetch } = require('../lib/testCopy');
 const { getRedis } = require("../lib/redisClient");
 const { escapeHtml } = require("../lib/escapeHtml");
 
@@ -24,7 +24,7 @@ async function handler(req, res) {
     console.log('[notify] sending to:', notifyTo, '| from:', process.env.EMAIL_FROM, '| RESEND_API_KEY set:', !!process.env.RESEND_API_KEY);
     if (!notifyTo.length) throw new Error('OWNER_NOTIFICATION_EMAIL env var not set');
 
-    const response = await fetch('https://api.resend.com/emails', {
+    const response = await mailFetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
