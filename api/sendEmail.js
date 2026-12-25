@@ -260,12 +260,15 @@ async function handleActivate(req, res) {
   return res.status(200).json({ success: true, avatar: portalAvatar });
 }
 
-// The avatar the shop created for this address, taken from its own orders; null for any other address.
-async function shopAvatarId(redisClient, email) {
+// The shop's own orders for this address that created an avatar; an activation key is only set for one it created.
+// Returns null when there are none, otherwise a test for the avatar id the lookup returns.
+async function shopAvatar(redisClient, email) {
   const wanted = email.trim().toLowerCase();
-  const order = (await loadAllOrders(redisClient, P))
-    .find((o) => o.avatarCreated && o.avatarId && String(o.email || '').trim().toLowerCase() === wanted);
-  return order ? order.avatarId : null;
+  const orders = (await loadAllOrders(redisClient, P))
+    .filter((o) => (o.avatarCreated || o.avatarActivationKey) && String(o.email || '').trim().toLowerCase() === wanted);
+  if (!orders.length) return null;
+  // Some stored orders carry no avatar id: for those the address alone identifies the avatar.
+  return (id) => Boolean(id) && orders.some((o) => !o.avatarId || o.avatarId === id);
 }
 
 // Sends a fresh activation link. Anyone may ask, so asking changes nothing on the account: the link goes only to the
@@ -277,8 +280,8 @@ async function handleResendActivation(req, res) {
   const done = () => res.status(200).json({ success: true });
 
   const redisClient = await ensureRedis();
-  const avatarId = await shopAvatarId(redisClient, email);
-  if (!avatarId) return done();
+  const isShopAvatar = await shopAvatar(redisClient, email);
+  if (!isShopAvatar) return done();
   // At most one link per address every 10 minutes.
   const cooldown = `${P}resend-activation:${crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex')}`;
   if ((await redisClient.set(cooldown, '1', { NX: true, EX: 600 })) !== 'OK') return done();
@@ -302,7 +305,8 @@ async function handleResendActivation(req, res) {
   const avatarData = await avatarRes.json();
   const avatar = avatarData?.result?.result ?? avatarData?.result ?? null;
   const username = avatar?.username;
-  if (!username || (avatar.id || avatar.avatarId) !== avatarId) return done();
+  const avatarId = avatar?.id || avatar?.avatarId;
+  if (!username || !isShopAvatar(avatarId)) return done();
 
   // Store fresh activation record
   const activationKey = crypto.randomUUID();
