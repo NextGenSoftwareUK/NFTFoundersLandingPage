@@ -119,4 +119,4 @@ Response:
 
 ## Resend activation
 
-`{ "action": "resend-activation", "email": "..." }` (the portal's activate page) emails a fresh link to that address when one of the shop's orders created an avatar for it, at most once every 10 minutes. The answer is the same for every address, and the account changes only when the link is used.
+`{ "action": "resend-activation", "email": "..." }` (the portal's activate page) emails a fresh link to that address when one of the shop's orders created an avatar for it, at most once every 10 minutes. The answer is the same for every address, and the account changes only when the link is used. Each caller may ask 10 times in 10 minutes, after that the answer is HTTP 429. If sending the link fails, the failure is logged and the buyer can ask again at once. Once an account is activated, links made before that stop working.
