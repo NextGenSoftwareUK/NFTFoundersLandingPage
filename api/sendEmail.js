@@ -149,7 +149,7 @@ function getCorsHeaders(req) {
 
 async function handleActivate(req, res) {
   const { email, key, newPassword } = req.body || {};
-  console.log('[activate] start — email:', email, 'key:', key, 'passwordLen:', newPassword?.length);
+  console.log('[activate] start — email:', email, 'key:', key);
 
   if (!email || !key || !newPassword) {
     return res.status(400).json({ error: "Missing email, key, or newPassword" });
