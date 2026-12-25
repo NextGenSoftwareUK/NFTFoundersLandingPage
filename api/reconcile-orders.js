@@ -1,4 +1,5 @@
 // Runs every 10 minutes (vercel.json). It takes no input, answers no order data, and runs at most once every 4 minutes.
+const { guardRoute } = require('../lib/testCopy');
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, solanaCluster, isTestMode } = require('../lib/serverConfig');
 const { reconcileOrders } = require('../lib/reconcile');
@@ -29,5 +30,5 @@ function createHandler(deps = {}) {
   };
 }
 
-module.exports = createHandler();
+module.exports = guardRoute(createHandler());
 module.exports.createHandler = createHandler;

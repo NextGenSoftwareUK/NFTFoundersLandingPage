@@ -1,3 +1,4 @@
+const { guardRoute } = require('../lib/testCopy');
 const crypto = require('crypto');
 const { getRedis } = require('../lib/redisClient');
 const { SALES_PAUSED, refuseWhenPaused, refuseWhenCannotMint } = require('../lib/sales');
@@ -32,5 +33,5 @@ function createHandler(deps = {}) {
   };
 }
 
-module.exports = createHandler({ salesPaused: SALES_PAUSED, mintReady: mintAccountReady });
+module.exports = guardRoute(createHandler({ salesPaused: SALES_PAUSED, mintReady: mintAccountReady }));
 module.exports.createHandler = createHandler;

@@ -1,3 +1,4 @@
+const { guardRoute, mailFetch } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { getRedis } = require("../lib/redisClient");
 const { adminRefusal } = require("../lib/adminAuth");
@@ -15,7 +16,7 @@ const P = TEST_MODE ? 'test:' : '';
 async function resendWithRetry(payload, maxAttempts = 3) {
   let lastErr;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await mailFetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
       body: JSON.stringify(payload)
@@ -369,4 +370,4 @@ async function handler(req, res) {
   }
 }
 
-module.exports = handler;
+module.exports = guardRoute(handler);

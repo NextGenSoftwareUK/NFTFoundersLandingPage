@@ -1,3 +1,4 @@
+const { guardRoute, isCopy, mailFetch } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
@@ -41,7 +42,7 @@ function randomUUID() {
 async function resendWithRetry(payload, maxAttempts = 3) {
   let lastErr;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await mailFetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
       body: JSON.stringify(payload)
@@ -81,14 +82,14 @@ async function handleProcessEmailQueue(req, res) {
     try { entry = JSON.parse(raw); } catch { results.failed++; continue; }
 
     try {
-      const res2 = await fetch("https://api.resend.com/emails", {
+      const res2 = await mailFetch("https://api.resend.com/emails", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
         body: JSON.stringify(entry.payload)
       });
       if (res2.ok) {
         results.sent++;
-        console.log('[sendEmail] queued email sent ok:', entry.payload.to, entry.payload.subject);
+        console.log('[sendEmail] queued email sent ok:', isCopy() ? '' : entry.payload.to, entry.payload.subject);
       } else {
         const body = await res2.text();
         entry.attempts = (entry.attempts || 0) + 1;
@@ -340,7 +341,7 @@ async function handleResendActivation(req, res) {
   return res.status(200).json({ success: true });
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   Object.entries(getCorsHeaders(req)).forEach(([k, v]) => res.setHeader(k, v));
   if (req.method === "OPTIONS") return res.status(204).end();
 
@@ -364,3 +365,5 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: e.message });
   }
 }
+
+module.exports = guardRoute(handler);
