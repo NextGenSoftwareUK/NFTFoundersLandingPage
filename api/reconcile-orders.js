@@ -6,6 +6,7 @@ const { reconcileOrders } = require('../lib/reconcile');
 const { solConnection, solHistoryConnection, solPublicKey } = require('../lib/verifySolTx');
 const { mailOwner } = require('../lib/ownerMail');
 const { isScheduler } = require('../lib/cronAuth');
+const { reportPendingSales } = require('../lib/saleReport');
 
 const RUN_SECONDS = 240;
 
@@ -25,6 +26,12 @@ function createHandler(deps = {}) {
         mailOwner: deps.mailOwner || ((mail) => mailOwner({ ...mail, env }))
       });
       if (out.settled || out.told) console.log('[reconcile] settled:', out.settled, 'owner told:', out.told);
+      // Sales that could not be reported when they were minted.
+      try {
+        await reportPendingSales({ redis, prefix, env, fetchImpl: deps.fetchImpl, now: deps.now });
+      } catch (e) {
+        console.warn('[sale] retry failed:', e.message);
+      }
       return res.status(200).json({ success: true });
     } catch (e) {
       console.error('[reconcile]', e.message);

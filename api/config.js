@@ -6,6 +6,7 @@ const { adminRefusal } = require('../lib/adminAuth');
 const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 const { sendOrderConfirmation } = require('../lib/confirmationEmail');
 const { solanaCluster } = require('../lib/serverConfig');
+const { reportSale } = require('../lib/saleReport');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -71,6 +72,7 @@ async function handler(req, res) {
       }
       const out = await markOrderMinted({ redis, prefix: P, orderId, mintTx: mintTx || null });
       if (out.status === 200) {
+        await reportSale({ redis, prefix: P, order: out.order });
         // The buyer gets the same confirmation as after a public mint; the admin page reports a failed send.
         try {
           out.body.confirmation = (await sendOrderConfirmation({ redis, prefix: P, order: out.order, testMode: TEST_MODE })) ? 'sent' : 'no-email';

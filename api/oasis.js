@@ -10,6 +10,7 @@ const { safeMessage } = require("../lib/mask");
 const { mailOwner } = require("../lib/ownerMail");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { sendOrQueue } = require("../lib/mailQueue");
+const { reportSale } = require("../lib/saleReport");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -303,9 +304,10 @@ async function handler(req, res) {
             const failure = new Error(mintRes.message || 'OASIS did not confirm the mint and the delivery');
             failure.refused = !made && isClearRefusal(mintRes);
             failure.mintTx = made ? nft.mintTransactionHash : null;
+            failure.mintAddress = made ? nft.nftTokenAddress || null : null;
             throw failure;
           }
-          return { txHash: nft.mintTransactionHash, sendTx: nft.sendNFTTransactionHash, raw: mintRes.raw };
+          return { txHash: nft.mintTransactionHash, sendTx: nft.sendNFTTransactionHash, mintAddress: nft.nftTokenAddress || null, raw: mintRes.raw };
         },
 
         onProblem: async (order, reason) => {
@@ -328,6 +330,7 @@ async function handler(req, res) {
         },
 
         afterMint: async (order) => {
+          await reportSale({ redis, prefix: P, order });
           const { buyerAvatarId, createdNewAvatar } = state.buyer;
           const ap = state.avatarProvision;
           ap.avatarId = buyerAvatarId;

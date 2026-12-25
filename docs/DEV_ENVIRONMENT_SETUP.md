@@ -233,3 +233,13 @@ A deployment whose `VERCEL_ENV` is `preview` or `development` answers "This is a
 
 A copy never emails the address on an order. Set `TEST_EMAIL_TO` to receive its messages there (subject marked `[TEST]`);
 without it, sending is skipped and logged, and the test order carries on.
+
+## Reporting sales to OASIS
+
+Each minted order is reported to OASIS (`POST /api/founders/sales`: order id, mint address, tier, network; no buyer details).
+
+| Variable | What it is |
+|---|---|
+| `OASIS_SHOP_KEY_LIVE` / `OASIS_SHOP_KEY_TEST` | Shared secret sent as `X-OASIS-Shop-Key`, at least 32 bytes, the same value as the OASIS setting `MintLimits.Founders.ShopKey`. Unset: nothing is sent and sales wait. |
+
+The payment check job sends any sale that has not been accepted yet, including sales made before the key was set. A minted order with no stored mint address is counted in the log and not sent. `sale_reported:<orderId>` marks an accepted sale.
