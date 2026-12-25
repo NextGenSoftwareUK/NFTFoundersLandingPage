@@ -2,13 +2,8 @@ const { guardRoute, mailFetch } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
-
-// Constant-time comparison of a supplied secret with the configured one; false when either is missing.
-function secretMatches(supplied, expected) {
-  if (typeof supplied !== 'string' || typeof expected !== 'string' || !supplied || !expected) return false;
-  const digest = (v) => crypto.createHash('sha256').update(v).digest();
-  return crypto.timingSafeEqual(digest(supplied), digest(expected));
-}
+const { secretMatches, isScheduler } = require("../lib/cronAuth");
+const { sendOrQueue } = require("../lib/mailQueue");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -39,51 +34,46 @@ function randomUUID() {
   });
 }
 
-async function resendWithRetry(payload, maxAttempts = 3) {
-  let lastErr;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await mailFetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
-      body: JSON.stringify(payload)
-    });
-    if (res.ok) return res;
-    lastErr = `Resend error: HTTP ${res.status}`;
-    console.warn(`[sendEmail] Resend attempt ${attempt} failed (${res.status})`);
-    if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
-  }
-  // All retries exhausted — push to queue for later retry
-  await queueFailedEmail(payload).catch(e => console.error('[sendEmail] failed to queue email:', e.message));
-  throw new Error(lastErr);
+const resendWithRetry = (payload) => sendOrQueue(payload, { getRedis: ensureRedis, prefix: P, tag: 'sendEmail' });
+
+// Open when neither secret is set. Otherwise the caller needs the scheduler's bearer header or the queue secret.
+function mayRunQueue(req, supplied) {
+  const queueSecret = process.env.EMAIL_QUEUE_SECRET;
+  const cronSecret = process.env.CRON_SECRET;
+  if (!queueSecret && !cronSecret) return true;
+  if (isScheduler(req)) return true;
+  return secretMatches(supplied, queueSecret);
 }
 
-async function queueFailedEmail(payload) {
+// Entries queued before keys were stored get one derived from their content, the same on every run.
+const entryKey = (entry) => entry.idempotencyKey
+  || crypto.createHash('sha256').update(JSON.stringify([entry.queuedAt, entry.payload])).digest('hex');
+
+async function drainQueue(res) {
   const redisClient = await ensureRedis();
-  const entry = { payload, queuedAt: Date.now(), attempts: 0 };
-  await redisClient.lPush(`${P}email-queue`, JSON.stringify(entry));
-  console.warn('[sendEmail] email queued for later retry:', payload.subject);
-}
+  const results = { sent: 0, failed: 0, held: 0, remaining: 0 };
 
-async function handleProcessEmailQueue(req, res) {
-  const secret = process.env.EMAIL_QUEUE_SECRET;
-  if (secret && req.body?.secret !== secret)
-    return res.status(401).json({ error: 'Unauthorized' });
-
-  const redisClient = await ensureRedis();
-  const results = { sent: 0, failed: 0, remaining: 0 };
-
-  // Process up to 20 queued emails per call
-  for (let i = 0; i < 20; i++) {
+  // Up to 20 per call, and each at most once: a failed one goes back on the queue for a later run.
+  const count = Math.min(20, await redisClient.lLen(`${P}email-queue`));
+  for (let i = 0; i < count; i++) {
     const raw = await redisClient.rPop(`${P}email-queue`);
     if (!raw) break;
 
     let entry;
     try { entry = JSON.parse(raw); } catch { results.failed++; continue; }
 
+    // Older messages may be out of date, and the mail service forgets its duplicate check after 24 hours.
+    // They are kept aside, never sent as they are.
+    if (!(Date.now() - Number(entry?.queuedAt) < 24 * 60 * 60 * 1000)) {
+      await redisClient.lPush(`${P}email-queue-held`, raw);
+      results.held++;
+      continue;
+    }
+
     try {
       const res2 = await mailFetch("https://api.resend.com/emails", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}`, "Idempotency-Key": entryKey(entry) },
         body: JSON.stringify(entry.payload)
       });
       if (res2.ok) {
@@ -106,10 +96,16 @@ async function handleProcessEmailQueue(req, res) {
     }
   }
 
+  if (results.held) await redisClient.expire(`${P}email-queue-held`, 30 * 24 * 60 * 60);
   results.remaining = await redisClient.lLen(`${P}email-queue`);
   return res.status(200).json({ success: true, ...results });
 }
 
+
+async function handleProcessEmailQueue(req, res) {
+  if (!mayRunQueue(req, req.body?.secret)) return res.status(401).json({ error: 'Unauthorized' });
+  return drainQueue(res);
+}
 
 async function handleResendConfirmation(req, res) {
   const { orderId, secret } = req.body || {};
@@ -353,9 +349,8 @@ async function handler(req, res) {
 
   // Vercel cron fires GET — use it to drain the email queue
   if (req.method === "GET") {
-    const secret = process.env.EMAIL_QUEUE_SECRET;
-    if (secret && req.query?.secret !== secret) return res.status(401).json({ error: 'Unauthorized' });
-    return await handleProcessEmailQueue(req, res);
+    if (!mayRunQueue(req, req.query?.secret)) return res.status(401).json({ error: 'Unauthorized' });
+    return await drainQueue(res);
   }
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });

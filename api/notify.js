@@ -18,10 +18,10 @@ async function handler(req, res) {
     // Store email in Redis waitlist set so mint flow can check it
     const redisClient = await getRedis();
     await redisClient.sAdd(`${P}waitlist:emails`, email.toLowerCase().trim());
-    console.log('[notify] added to waitlist:', email);
+    console.log('[notify] added to waitlist');
 
     const notifyTo = (process.env.OWNER_NOTIFICATION_EMAIL || '').split(',').map(e => e.trim()).filter(Boolean);
-    console.log('[notify] sending to:', notifyTo, '| from:', process.env.EMAIL_FROM, '| RESEND_API_KEY set:', !!process.env.RESEND_API_KEY);
+    console.log('[notify] sending to', notifyTo.length, 'recipient(s) | RESEND_API_KEY set:', !!process.env.RESEND_API_KEY);
     if (!notifyTo.length) throw new Error('OWNER_NOTIFICATION_EMAIL env var not set');
 
     const response = await mailFetch('https://api.resend.com/emails', {
@@ -47,8 +47,7 @@ async function handler(req, res) {
       })
     });
 
-    const resBody = await response.text();
-    if (!response.ok) throw new Error(`Resend error ${response.status}: ${resBody}`);
+    if (!response.ok) throw new Error(`Resend error ${response.status}`);
     console.log('[notify] email sent ok');
 
     return res.status(200).json({ success: true });

@@ -9,6 +9,7 @@ const { escapeHtml } = require("../lib/escapeHtml");
 const { safeMessage } = require("../lib/mask");
 const { mailOwner } = require("../lib/ownerMail");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
+const { sendOrQueue } = require("../lib/mailQueue");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -22,8 +23,7 @@ async function resendWithRetry(payload, maxAttempts = 3) {
       body: JSON.stringify(payload)
     });
     if (res.ok) return res;
-    const body = await res.text();
-    lastErr = `Resend error (${res.status}): ${body}`;
+    lastErr = `Resend error (${res.status})`;
     console.warn(`[oasis] Resend attempt ${attempt} failed: ${lastErr}`);
     if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
   }
@@ -243,7 +243,7 @@ async function handler(req, res) {
                     verificationToken = reg.verificationToken;
                     if (verificationToken) {
                       try { await verifyAvatarEmail(oasis, verificationToken); } catch (verifyErr) {
-                        console.log('[oasis] email verify failed (non-fatal):', verifyErr.message);
+                        console.log('[oasis] email verify failed (non-fatal):', safeMessage(verifyErr));
                       }
                     }
                     break;
@@ -254,7 +254,7 @@ async function handler(req, res) {
                 }
               }
             } catch (avatarErr) {
-              console.log('[oasis] avatar resolution failed (non-fatal):', avatarErr?.message || avatarErr);
+              console.log('[oasis] avatar resolution failed (non-fatal):', safeMessage(avatarErr));
               state.avatarProvision.warning = `Avatar resolution failed: ${avatarErr?.message || avatarErr}`;
             }
           }
@@ -347,9 +347,19 @@ async function handler(req, res) {
           try {
             await sendOrderConfirmation({
               redis, prefix: P, order, testMode, earlyBird: state.isEarlyBird,
-              send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
+              send: (mail) => sendOrQueue({ from: process.env.EMAIL_FROM, ...mail }, { getRedis, prefix: P, tag: 'oasis' })
             });
-          } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', e.message); }
+          } catch (e) {
+            console.warn('[oasis] confirmation email error (non-fatal):', e.message);
+            try {
+              await mailOwner({
+                send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail }),
+                subject: `Founder confirmation email not sent yet${testMode ? ' (test)' : ''}`,
+                html: `<p>The confirmation email for order ${escapeHtml(order.orderId)} failed.</p>` +
+                  `<p>${e.queued ? 'It is queued and will be retried.' : 'It could not be queued: resend it from the order.'}</p>`
+              });
+            } catch (told) { console.warn('[oasis] owner notification error (non-fatal):', told.message); }
+          }
 
           return {
             earlyBird: state.isEarlyBird,
@@ -365,7 +375,7 @@ async function handler(req, res) {
 
     return res.status(out.status).json(out.body);
   } catch (e) {
-    console.error('OASIS handler error:', e);
+    console.error('OASIS handler error:', safeMessage(e));
     return res.status(500).json({ error: 'Something went wrong. If you have paid, your payment is safe; please contact support.' });
   }
 }

@@ -5,6 +5,7 @@ const { keyPrefix, solanaCluster, isTestMode } = require('../lib/serverConfig');
 const { reconcileOrders } = require('../lib/reconcile');
 const { solConnection, solHistoryConnection, solPublicKey } = require('../lib/verifySolTx');
 const { mailOwner } = require('../lib/ownerMail');
+const { isScheduler } = require('../lib/cronAuth');
 
 const RUN_SECONDS = 240;
 
@@ -12,6 +13,8 @@ function createHandler(deps = {}) {
   const env = deps.env || process.env;
   return async function handler(req, res) {
     if (req.method !== 'GET') return res.status(405).end();
+    // Without CRON_SECRET the job stays open: it recovers paid orders and must not stop over a missing setting.
+    if (env.CRON_SECRET && !isScheduler(req, env)) return res.status(401).json({ success: false });
     try {
       const redis = await (deps.getRedis || getRedis)();
       const prefix = keyPrefix(env);
