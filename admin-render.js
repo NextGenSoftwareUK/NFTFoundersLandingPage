@@ -78,9 +78,9 @@
       // OASIS may still finish the last mint request until retryAfter; the server refuses a retry before then.
       const waitUntil = decision && Number(o.retryAfter) > now ? Number(o.retryAfter) : null;
       const walletUrl = `https://solscan.io/account/${encodeURIComponent(o.wallet || '')}${cluster === 'devnet' ? '?cluster=devnet' : ''}`;
-      // A retry is sent only after the admin ticks that the buyer's wallet was checked.
+      // A retry is sent only after the admin ticks that both wallets were checked.
       const walletCheck = decision && !o.mintTx
-        ? `<div class="detail-warn">Buyer wallet: <code>${cell(o.wallet)}</code>${o.wallet ? ` · <a href="${escapeHtml(walletUrl)}" target="_blank" rel="noopener">View on Solscan</a>` : ''}<br><label><input type="checkbox" id="retry-checked-${id}"> I checked this wallet and the NFT for this order is not in it.</label><div id="retry-status-${id}" role="status"></div></div>`
+        ? `<div class="detail-warn">Buyer wallet: <code>${cell(o.wallet)}</code>${o.wallet ? ` · <a href="${escapeHtml(walletUrl)}" target="_blank" rel="noopener">View on Solscan</a>` : ''}<br><label><input type="checkbox" id="retry-checked-${id}"> I checked the buyer's wallet and the OASIS minting wallet, and the NFT for this order is in neither.</label><div id="retry-status-${id}" role="status"></div></div>`
         : '';
       return `
         <tr class="order-row" data-action="toggle-detail" data-id="${id}">

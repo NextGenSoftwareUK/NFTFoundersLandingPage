@@ -148,9 +148,15 @@ function getCorsHeaders(req) {
   };
 }
 
+// Only a short code-shaped value from a reply is ever logged, never its text.
+function safeErrorCode(data) {
+  const code = data?.result?.errorCode ?? data?.errorCode;
+  return /^[A-Z0-9_]{1,64}$/.test(String(code ?? '')) ? String(code) : 'none';
+}
+
 async function handleActivate(req, res) {
   const { email, key, newPassword } = req.body || {};
-  console.log('[activate] start — email:', email, 'key:', key);
+  console.log('[activate] start');
 
   if (!email || !key || !newPassword) {
     return res.status(400).json({ error: "Missing email, key, or newPassword" });
@@ -172,7 +178,7 @@ async function handleActivate(req, res) {
     return res.status(500).json({ error: "Corrupt activation record" });
   }
 
-  console.log('[activate] record email:', record.email, 'avatarId:', record.avatarId, 'username:', record.username, 'hasTempPassword:', !!record.tempPassword, 'hasVerificationToken:', !!record.verificationToken);
+  console.log('[activate] record loaded, hasTempPassword:', !!record.tempPassword, 'hasVerificationToken:', !!record.verificationToken);
 
   if (record.email?.toLowerCase() !== email.toLowerCase()) {
     return res.status(403).json({ error: "Email does not match activation record" });
@@ -187,7 +193,7 @@ async function handleActivate(req, res) {
   const testMode = process.env.TEST_MODE === 'true';
   const wizardUsername = testMode ? process.env.OASIS_AVATAR_USERNAME_TEST : process.env.OASIS_AVATAR_USERNAME_LIVE;
   const wizardPassword = testMode ? process.env.OASIS_AVATAR_PASSWORD_TEST : process.env.OASIS_AVATAR_PASSWORD_LIVE;
-  console.log('[activate] testMode:', testMode, 'wizardUsername:', wizardUsername, 'wizardPassword set:', !!wizardPassword);
+  console.log('[activate] testMode:', testMode, 'wizardPassword set:', !!wizardPassword);
 
   // Authenticate as Wizard — can update any avatar regardless of verification status
   const wizardAuthRes = await fetch(`${OASIS_API_URL}/api/avatar/authenticate`, {
@@ -199,8 +205,8 @@ async function handleActivate(req, res) {
   console.log('[activate] wizard auth status:', wizardAuthRes.status);
   if (!wizardAuthRes.ok) throw new Error(`Wizard auth failed (${wizardAuthRes.status})`);
   const wizardData = await wizardAuthRes.json();
-  console.log('[activate] wizard auth isError:', wizardData?.result?.isError, 'msg:', wizardData?.result?.message);
-  if (wizardData?.result?.isError) throw new Error(wizardData?.result?.message || "Wizard authentication failed");
+  console.log('[activate] wizard auth isError:', !!wizardData?.result?.isError, 'code:', safeErrorCode(wizardData));
+  if (wizardData?.result?.isError) throw new Error("Wizard authentication failed");
   const wizardJwt = wizardData?.result?.result?.jwtToken ?? wizardData?.result?.jwtToken;
   console.log('[activate] wizard JWT obtained:', !!wizardJwt);
   if (!wizardJwt) throw new Error("No JWT returned from Wizard auth");
@@ -214,10 +220,10 @@ async function handleActivate(req, res) {
   });
 
   const updateText = await updateRes.text();
-  console.log('[activate] update-by-id status:', updateRes.status, 'body:', updateText.slice(0, 300));
+  console.log('[activate] update-by-id status:', updateRes.status);
   let updateData;
   try { updateData = JSON.parse(updateText); } catch {
-    throw new Error(`Unexpected response from OASIS: ${updateText.slice(0, 200)}`);
+    throw new Error(`Unexpected response from OASIS (HTTP ${updateRes.status})`);
   }
 
   if (!updateRes.ok || updateData?.result?.isError || updateData?.isError) {
@@ -226,7 +232,7 @@ async function handleActivate(req, res) {
   }
 
   // Now authenticate as the user with their new password to get their own JWT for the portal
-  console.log('[activate] re-authenticating as user:', username);
+  console.log('[activate] re-authenticating as the user');
   const authRes = await fetch(`${OASIS_API_URL}/api/avatar/authenticate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -236,14 +242,14 @@ async function handleActivate(req, res) {
   const authText = await authRes.text();
   let authData;
   try { authData = JSON.parse(authText); } catch { authData = null; }
-  console.log('[activate] user auth status:', authRes.status, 'isError:', authData?.result?.isError, 'body:', authText.slice(0, 400));
+  console.log('[activate] user auth status:', authRes.status, 'isError:', !!authData?.result?.isError, 'code:', safeErrorCode(authData));
 
   let freshJwt = authData?.result?.result?.jwtToken ?? authData?.result?.jwtToken;
   let avatarObj = authData?.result?.result ?? authData?.result ?? null;
 
   // If username auth failed, retry with email (some OASIS builds accept email as username)
   if (!freshJwt || authData?.result?.isError) {
-    console.log('[activate] username auth failed, retrying with email:', email);
+    console.log('[activate] username auth failed, retrying with email');
     const authRes2 = await fetch(`${OASIS_API_URL}/api/avatar/authenticate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -252,7 +258,7 @@ async function handleActivate(req, res) {
     const authText2 = await authRes2.text();
     let authData2;
     try { authData2 = JSON.parse(authText2); } catch { authData2 = null; }
-    console.log('[activate] email auth status:', authRes2.status, 'isError:', authData2?.result?.isError, 'body:', authText2.slice(0, 400));
+    console.log('[activate] email auth status:', authRes2.status, 'isError:', !!authData2?.result?.isError, 'code:', safeErrorCode(authData2));
     if (!authData2?.result?.isError) {
       freshJwt = authData2?.result?.result?.jwtToken ?? authData2?.result?.jwtToken;
       avatarObj = authData2?.result?.result ?? authData2?.result ?? null;
@@ -263,7 +269,7 @@ async function handleActivate(req, res) {
   const portalAvatar = (avatarObj && freshJwt)
     ? { ...avatarObj, jwtToken: freshJwt, username: username || avatarObj.username || avatarObj.UserName }
     : null;
-  console.log('[activate] portalAvatar username:', portalAvatar?.username, 'jwtToken set:', !!portalAvatar?.jwtToken);
+  console.log('[activate] jwtToken set:', !!portalAvatar?.jwtToken);
 
   await redisClient.del(`${P}avatar-activation:${key}`);
   console.log('[activate] success — redis key deleted');

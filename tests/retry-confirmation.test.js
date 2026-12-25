@@ -50,3 +50,14 @@ test('an undecided order shows the buyer wallet, an explorer link for the networ
   assert.ok(R.renderOrderRows([order()], fmt, undefined, 'devnet').includes(`account/${H.BUYER}?cluster=devnet`));
   assert.doesNotMatch(R.renderOrderRows([order({ mintTx: 'TX' })], fmt), /retry-checked/);
 });
+
+test('the check box and the refusal both name the buyer wallet and the minting wallet', async () => {
+  const html = R.renderOrderRows([order()], (t) => String(t || ''), undefined, 'mainnet-beta');
+  assert.ok(html.includes("I checked the buyer's wallet and the OASIS minting wallet, and the NFT for this order is in neither."));
+  setEnv({ ADMIN_PASSWORD: 'admin-secret' });
+  const world = makeWorld();
+  global.fetch = world.fetch;
+  await world.redis.set('order:o1', JSON.stringify(order()));
+  const res = await call(world.handler('api/oasis.js'), { action: 'retry-mint', password: 'admin-secret', orderId: 'o1' });
+  assert.equal(res.body.error, "Check the buyer's wallet and the OASIS minting wallet, and confirm both, before retrying the mint.");
+});

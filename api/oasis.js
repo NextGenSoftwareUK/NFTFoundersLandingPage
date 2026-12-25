@@ -198,7 +198,7 @@ async function handler(req, res) {
       const refusal = adminRefusal(body.password);
       if (refusal) return res.status(refusal.status).json(refusal.body);
       if (body.walletChecked !== true) {
-        return res.status(400).json({ error: "Check the buyer's wallet and confirm it before retrying the mint." });
+        return res.status(400).json({ error: "Check the buyer's wallet and the OASIS minting wallet, and confirm both, before retrying the mint." });
       }
       retryUnknown = true;
     }

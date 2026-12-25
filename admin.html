@@ -845,7 +845,7 @@ async function markMinted(orderId) {
 async function retryMint(orderId, button) {
   const status = document.getElementById('retry-status-' + orderId);
   if (document.getElementById('retry-checked-' + orderId).checked !== true) {
-    status.textContent = 'Check the buyer\'s wallet and tick the box first.';
+    status.textContent = 'Check the buyer\'s wallet and the OASIS minting wallet, then tick the box first.';
     return;
   }
   if (!confirm(`Retry the mint for order ${orderId}?\n\nA second mint request is sent. Check first that the first one did not create the NFT, or the buyer gets two. It can take several minutes.`)) return;
