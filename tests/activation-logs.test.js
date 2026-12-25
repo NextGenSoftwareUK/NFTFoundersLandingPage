@@ -61,3 +61,12 @@ test('a refused service sign-in does not repeat the reply', async () => {
   assert.equal(res.code, 500);
   assertTidy(logs);
 });
+
+test('a failed password update logs the status and code, not the reply wording', async () => {
+  const { res, logs } = await activate((url) => url.includes('authenticate')
+    ? { result: { result: { jwtToken: 'SESSION-TOKEN' } } }
+    : { result: { isError: true, errorCode: 'WEAK_PASSWORD', message: `REPLY-TEXT ${EMAIL}` } });
+  assert.equal(res.code, 500);
+  assert.match(logs, /password update failed: HTTP 200 code: WEAK_PASSWORD/);
+  assertTidy(logs);
+});

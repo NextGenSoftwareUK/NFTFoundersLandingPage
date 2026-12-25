@@ -1,4 +1,4 @@
-const { guardRoute, isCopy, mailFetch } = require('../lib/testCopy');
+const { guardRoute, mailFetch } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
@@ -48,9 +48,8 @@ async function resendWithRetry(payload, maxAttempts = 3) {
       body: JSON.stringify(payload)
     });
     if (res.ok) return res;
-    const body = await res.text();
-    lastErr = `Resend error: ${body}`;
-    console.warn(`[sendEmail] Resend attempt ${attempt} failed (${res.status}): ${body}`);
+    lastErr = `Resend error: HTTP ${res.status}`;
+    console.warn(`[sendEmail] Resend attempt ${attempt} failed (${res.status})`);
     if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
   }
   // All retries exhausted — push to queue for later retry
@@ -62,7 +61,7 @@ async function queueFailedEmail(payload) {
   const redisClient = await ensureRedis();
   const entry = { payload, queuedAt: Date.now(), attempts: 0 };
   await redisClient.lPush(`${P}email-queue`, JSON.stringify(entry));
-  console.warn('[sendEmail] email queued for later retry:', payload.to, payload.subject);
+  console.warn('[sendEmail] email queued for later retry:', payload.subject);
 }
 
 async function handleProcessEmailQueue(req, res) {
@@ -89,15 +88,14 @@ async function handleProcessEmailQueue(req, res) {
       });
       if (res2.ok) {
         results.sent++;
-        console.log('[sendEmail] queued email sent ok:', isCopy() ? '' : entry.payload.to, entry.payload.subject);
+        console.log('[sendEmail] queued email sent ok:', entry.payload.subject);
       } else {
-        const body = await res2.text();
         entry.attempts = (entry.attempts || 0) + 1;
         if (entry.attempts < 10) {
           await redisClient.lPush(`${P}email-queue`, JSON.stringify(entry));
-          console.warn(`[sendEmail] queued email still failing (attempt ${entry.attempts}), re-queued:`, body);
+          console.warn(`[sendEmail] queued email still failing (attempt ${entry.attempts}), re-queued: HTTP ${res2.status}`);
         } else {
-          console.error('[sendEmail] queued email exceeded max attempts, dropping:', entry.payload.to, body);
+          console.error('[sendEmail] queued email exceeded max attempts, dropping:', entry.payload.subject, 'HTTP', res2.status);
         }
         results.failed++;
       }
@@ -228,7 +226,9 @@ async function handleActivate(req, res) {
 
   if (!updateRes.ok || updateData?.result?.isError || updateData?.isError) {
     const msg = updateData?.result?.message || updateData?.message || `HTTP ${updateRes.status}`;
-    throw new Error(`Password update failed: ${msg}`);
+    // The reply's wording goes to the caller only, not to the log.
+    console.error('[activate] password update failed: HTTP', updateRes.status, 'code:', safeErrorCode(updateData));
+    return res.status(500).json({ error: `Password update failed: ${msg}` });
   }
 
   // Now authenticate as the user with their new password to get their own JWT for the portal
