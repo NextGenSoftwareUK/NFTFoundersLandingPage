@@ -4,6 +4,7 @@ const { sendOrderConfirmation } = require("../lib/confirmationEmail");
 const { getRedis } = require("../lib/redisClient");
 const { secretMatches, isScheduler } = require("../lib/cronAuth");
 const { sendOrQueue } = require("../lib/mailQueue");
+const { loadAllOrders } = require("../lib/allOrders");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -19,20 +20,6 @@ const ACTIVATION_PORTAL_URL = TEST_MODE
   ? "https://dev.oportal.oasisomniverse.one/activate.html"
   : "https://oportal.oasisomniverse.one/activate.html";
 const ACTIVATION_TTL_SECONDS = 60 * 60 * 24 * 30;
-
-function randomPassword(length = 20) {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%";
-  let out = "";
-  for (let i = 0; i < length; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return out;
-}
-
-function randomUUID() {
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
-    const r = Math.random() * 16 | 0;
-    return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
-  });
-}
 
 const resendWithRetry = (payload) => sendOrQueue(payload, { getRedis: ensureRedis, prefix: P, tag: 'sendEmail' });
 
@@ -172,15 +159,15 @@ async function handleActivate(req, res) {
     return res.status(500).json({ error: "Corrupt activation record" });
   }
 
-  console.log('[activate] record loaded, hasTempPassword:', !!record.tempPassword, 'hasVerificationToken:', !!record.verificationToken);
+  console.log('[activate] record loaded');
 
   if (record.email?.toLowerCase() !== email.toLowerCase()) {
     return res.status(403).json({ error: "Email does not match activation record" });
   }
 
-  const { username, tempPassword, verificationToken, avatarId } = record;
-  if (!username || !tempPassword || !verificationToken || !avatarId) {
-    console.log('[activate] incomplete record — username:', !!username, 'tempPassword:', !!tempPassword, 'verificationToken:', !!verificationToken, 'avatarId:', !!avatarId);
+  const { username, avatarId } = record;
+  if (!username || !avatarId) {
+    console.log('[activate] incomplete record — username:', !!username, 'avatarId:', !!avatarId);
     return res.status(500).json({ error: "Incomplete activation record — please contact support" });
   }
 
@@ -273,13 +260,30 @@ async function handleActivate(req, res) {
   return res.status(200).json({ success: true, avatar: portalAvatar });
 }
 
+// The avatar the shop created for this address, taken from its own orders; null for any other address.
+async function shopAvatarId(redisClient, email) {
+  const wanted = email.trim().toLowerCase();
+  const order = (await loadAllOrders(redisClient, P))
+    .find((o) => o.avatarCreated && o.avatarId && String(o.email || '').trim().toLowerCase() === wanted);
+  return order ? order.avatarId : null;
+}
+
+// Sends a fresh activation link. Anyone may ask, so asking changes nothing on the account: the link goes only to the
+// address itself, only for an avatar the shop created, and the password is set when the link is used.
 async function handleResendActivation(req, res) {
   const { email } = req.body || {};
-  if (!email) return res.status(400).json({ error: "Missing email" });
+  if (typeof email !== 'string' || !email.trim()) return res.status(400).json({ error: "Missing email" });
+  // The same answer for every address.
+  const done = () => res.status(200).json({ success: true });
 
   const redisClient = await ensureRedis();
+  const avatarId = await shopAvatarId(redisClient, email);
+  if (!avatarId) return done();
+  // At most one link per address every 10 minutes.
+  const cooldown = `${P}resend-activation:${crypto.createHash('sha256').update(email.trim().toLowerCase()).digest('hex')}`;
+  if ((await redisClient.set(cooldown, '1', { NX: true, EX: 600 })) !== 'OK') return done();
 
-  // Look up the avatar by email using Wizard JWT
+  // Look up the username using the Wizard JWT
   const wizardAuthRes = await fetch(`${OASIS_API_URL}/api/avatar/authenticate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -290,38 +294,28 @@ async function handleResendActivation(req, res) {
   const wizardJwt = wizardData?.result?.result?.jwtToken ?? wizardData?.result?.jwtToken;
   if (!wizardJwt) throw new Error("No wizard JWT");
 
-  const avatarRes = await fetch(`${OASIS_API_URL}/api/Avatar/GetAvatarByEmail/${encodeURIComponent(email)}`, {
+  // Do not change this route name without the checks above: a lookup that works is what makes this handler send mail.
+  const avatarRes = await fetch(`${OASIS_API_URL}/api/avatar/get-by-email/${encodeURIComponent(email.trim())}`, {
     headers: { "Authorization": `Bearer ${wizardJwt}` }
   });
-  if (!avatarRes.ok) return res.status(404).json({ error: "No avatar found for this email. Please contact support." });
+  if (!avatarRes.ok) throw new Error(`Avatar lookup failed: HTTP ${avatarRes.status}`);
   const avatarData = await avatarRes.json();
   const avatar = avatarData?.result?.result ?? avatarData?.result ?? null;
-  if (!avatar) return res.status(404).json({ error: "No avatar found for this email." });
-
-  const avatarId = avatar.id || avatar.avatarId;
-  const username = avatar.username;
-  if (!avatarId || !username) return res.status(500).json({ error: "Incomplete avatar record — please contact support." });
-
-  // Generate a new temp password and update the avatar
-  const tempPassword = randomPassword(20);
-  const updateRes = await fetch(`${OASIS_API_URL}/api/Avatar/update-by-id/${avatarId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${wizardJwt}` },
-    body: JSON.stringify({ password: tempPassword, confirmPassword: tempPassword })
-  });
-  if (!updateRes.ok) throw new Error(`Failed to reset temp password: HTTP ${updateRes.status}`);
+  const username = avatar?.username;
+  if (!username || (avatar.id || avatar.avatarId) !== avatarId) return done();
 
   // Store fresh activation record
-  const activationKey = randomUUID();
-  const record = { email, username, avatarId, tempPassword, verificationToken: avatar.verificationToken || "", testMode: false, createdAt: Date.now() };
+  const activationKey = crypto.randomUUID();
+  const record = { email: email.trim(), username, avatarId, testMode: TEST_MODE, createdAt: Date.now() };
   await redisClient.set(`${P}avatar-activation:${activationKey}`, JSON.stringify(record), { EX: ACTIVATION_TTL_SECONDS });
 
   // Build activation URL and resend email
-  const activationUrl = `${ACTIVATION_PORTAL_URL}?email=${encodeURIComponent(email)}&key=${activationKey}`;
+  const activationUrl = `${ACTIVATION_PORTAL_URL}?email=${encodeURIComponent(record.email)}&key=${activationKey}`;
 
+  // A failed send is queued and retried, so the answer stays the same.
   await resendWithRetry({
     from: process.env.EMAIL_FROM,
-    to: email,
+    to: record.email,
     subject: "Activate your OASIS Avatar — new link",
     html: `
       <div style="background:#01040f;color:#e0e0e0;font-family:sans-serif;padding:40px;max-width:560px;margin:0 auto;border-radius:16px;border:1px solid #00e5ff22">
@@ -338,9 +332,9 @@ async function handleResendActivation(req, res) {
         <p style="color:#6a80a8;font-size:11px;margin:0">OASIS · Founder Access Program</p>
       </div>
     `
-  });
+  }).catch((e) => console.error('[sendEmail] activation email not sent:', e.message));
 
-  return res.status(200).json({ success: true });
+  return done();
 }
 
 async function handler(req, res) {
