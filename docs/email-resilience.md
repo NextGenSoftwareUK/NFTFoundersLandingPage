@@ -42,7 +42,7 @@ Emails stay in the queue until successfully sent or until they exceed **10 attem
 { "path": "/api/sendEmail", "schedule": "*/10 * * * *" }
 ```
 
-The GET handler calls `handleProcessEmailQueue`, which drains up to 20 emails per invocation. Requires the `EMAIL_QUEUE_SECRET` query param if that env var is set:
+The GET handler calls `handleProcessEmailQueue`, which drains up to 20 emails per invocation. If `CRON_SECRET` or `EMAIL_QUEUE_SECRET` is set, the request needs `Authorization: Bearer <CRON_SECRET>` (Vercel sends this to scheduled runs when `CRON_SECRET` is set in the project) or the `EMAIL_QUEUE_SECRET` query param. Retries reuse one `Idempotency-Key` per message, which the mail service honours for 24 hours:
 ```
 GET /api/sendEmail?secret=YOUR_SECRET
 ```
@@ -86,7 +86,8 @@ Content-Type: application/json
 |---|---|---|
 | `RESEND_API_KEY` | Yes | Resend API key |
 | `EMAIL_FROM` | Yes | Verified sender address (e.g. `noreply@oasisomniverse.one`) |
-| `EMAIL_QUEUE_SECRET` | Recommended | Protects the cron GET and manual resend endpoints |
+| `EMAIL_QUEUE_SECRET` | Recommended | Protects the queue and manual resend endpoints |
+| `CRON_SECRET` | With `EMAIL_QUEUE_SECRET` | Lets the scheduled run through |
 
 ---
 

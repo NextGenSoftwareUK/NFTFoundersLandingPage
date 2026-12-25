@@ -41,10 +41,12 @@ function randomUUID() {
 
 async function resendWithRetry(payload, maxAttempts = 3) {
   let lastErr;
+  // One key for every attempt at this message, queued ones included, so the mail service sends it once.
+  const idempotencyKey = crypto.randomUUID();
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const res = await mailFetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}`, "Idempotency-Key": idempotencyKey },
       body: JSON.stringify(payload)
     });
     if (res.ok) return res;
@@ -53,22 +55,31 @@ async function resendWithRetry(payload, maxAttempts = 3) {
     if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
   }
   // All retries exhausted — push to queue for later retry
-  await queueFailedEmail(payload).catch(e => console.error('[sendEmail] failed to queue email:', e.message));
+  await queueFailedEmail(payload, idempotencyKey).catch(e => console.error('[sendEmail] failed to queue email:', e.message));
   throw new Error(lastErr);
 }
 
-async function queueFailedEmail(payload) {
+async function queueFailedEmail(payload, idempotencyKey) {
   const redisClient = await ensureRedis();
-  const entry = { payload, queuedAt: Date.now(), attempts: 0 };
+  const entry = { payload, idempotencyKey, queuedAt: Date.now(), attempts: 0 };
   await redisClient.lPush(`${P}email-queue`, JSON.stringify(entry));
   console.warn('[sendEmail] email queued for later retry:', payload.subject);
 }
 
-async function handleProcessEmailQueue(req, res) {
-  const secret = process.env.EMAIL_QUEUE_SECRET;
-  if (secret && req.body?.secret !== secret)
-    return res.status(401).json({ error: 'Unauthorized' });
+// Open when neither secret is set. Otherwise the caller needs the scheduler's bearer header or the queue secret.
+function mayRunQueue(req, supplied) {
+  const queueSecret = process.env.EMAIL_QUEUE_SECRET;
+  const cronSecret = process.env.CRON_SECRET;
+  if (!queueSecret && !cronSecret) return true;
+  if (cronSecret && secretMatches(req.headers?.authorization, `Bearer ${cronSecret}`)) return true;
+  return secretMatches(supplied, queueSecret);
+}
 
+// Entries queued before keys were stored get one derived from their content, the same on every run.
+const entryKey = (entry) => entry.idempotencyKey
+  || crypto.createHash('sha256').update(JSON.stringify([entry.queuedAt, entry.payload])).digest('hex');
+
+async function drainQueue(res) {
   const redisClient = await ensureRedis();
   const results = { sent: 0, failed: 0, remaining: 0 };
 
@@ -83,7 +94,7 @@ async function handleProcessEmailQueue(req, res) {
     try {
       const res2 = await mailFetch("https://api.resend.com/emails", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}`, "Idempotency-Key": entryKey(entry) },
         body: JSON.stringify(entry.payload)
       });
       if (res2.ok) {
@@ -110,6 +121,11 @@ async function handleProcessEmailQueue(req, res) {
   return res.status(200).json({ success: true, ...results });
 }
 
+
+async function handleProcessEmailQueue(req, res) {
+  if (!mayRunQueue(req, req.body?.secret)) return res.status(401).json({ error: 'Unauthorized' });
+  return drainQueue(res);
+}
 
 async function handleResendConfirmation(req, res) {
   const { orderId, secret } = req.body || {};
@@ -353,9 +369,8 @@ async function handler(req, res) {
 
   // Vercel cron fires GET — use it to drain the email queue
   if (req.method === "GET") {
-    const secret = process.env.EMAIL_QUEUE_SECRET;
-    if (secret && req.query?.secret !== secret) return res.status(401).json({ error: 'Unauthorized' });
-    return await handleProcessEmailQueue(req, res);
+    if (!mayRunQueue(req, req.query?.secret)) return res.status(401).json({ error: 'Unauthorized' });
+    return await drainQueue(res);
   }
 
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
