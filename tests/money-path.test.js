@@ -201,14 +201,14 @@ test('admin retry-mint is refused until the unknown outcome is older than the lo
   const { world, oasis } = await unknownOrder();
   const unknownAt = (await readOrder(world)).mintUnknownAt;
   await world.redis.del('mintlock:o1'); // even without the lock, the time rule holds
-  const early = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const early = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(early.code, 409, JSON.stringify(early.body));
   assert.equal(early.body.retryAfter, unknownAt + MINT_LOCK_TTL_SECONDS * 1000);
   assert.equal(world.mints.length, 1);
   assert.equal((await readOrder(world)).status, 'mint_unknown');
 
   await elapse(world);
-  assert.equal((await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' })).code, 200);
+  assert.equal((await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true })).code, 200);
   assert.equal(world.mints.length, 2);
 });
 
@@ -231,7 +231,7 @@ test('a retry that fails before the request is sent leaves the order as it was a
   await elapse(world);
   const before = await readOrder(world);
   world.failLogin = true;
-  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(res.code, 500);
   assert.equal(world.mints.length, 1);
   assert.deepEqual(await readOrder(world), before);
@@ -250,7 +250,7 @@ test('the admin order list gives each undecided order the time a retry is allowe
 test('admin retry-mint mints the order through the same lock without a second place', async () => {
   const { world, oasis } = await unknownOrder();
   await elapse(world);
-  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(world.mints.length, 2);
   const order = await readOrder(world);
@@ -272,14 +272,14 @@ test('admin retry-mint refuses while another mint holds the lock', async () => {
   const { world, oasis } = await unknownOrder();
   await elapse(world);
   await world.redis.set('mintlock:o1', '1', { NX: true, EX: 900 });
-  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(res.code, 409);
   assert.equal(world.mints.length, 1);
 });
 
 test('admin retry-mint only works for an order whose mint outcome is unknown', async () => {
   const { world, oasis } = await setup(paidOrder());
-  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(res.code, 409);
   assert.equal(world.mints.length, 0);
 });
@@ -288,7 +288,7 @@ test('a retry that is unknown again stays mint_unknown and keeps one place', asy
   const { world, oasis } = await unknownOrder();
   await elapse(world);
   world.throwMints = 1;
-  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(res.code, 202);
   assert.equal((await readOrder(world)).status, 'mint_unknown');
   assert.equal(await world.redis.get('mint_count:supporter'), '1');
@@ -347,7 +347,7 @@ test('admin mark-minted without a buyer email sends nothing, and a failed send s
 test('a successful admin retry sends the buyer one confirmation from the order template', async () => {
   const { world, oasis } = await unknownOrder({ email: EMAIL });
   await elapse(world);
-  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' });
+  const res = await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true });
   assert.equal(res.code, 200, JSON.stringify(res.body));
   const sent = resendTo(world, EMAIL);
   assert.equal(sent.length, 1);
@@ -381,10 +381,10 @@ test('an order left in minting by a stopped function can be closed or retried on
   ctx.world.redis.m.set('mint_count:supporter', '1');
   // While the lock is held a mint is running, so nothing may start another.
   await ctx.world.redis.set('mintlock:o1', '1', { NX: true, EX: 900 });
-  assert.equal((await call(ctx.oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' })).code, 409);
+  assert.equal((await call(ctx.oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true })).code, 409);
   assert.equal((await call(ctx.config, { action: 'mark-minted', password: ADMIN, orderId: 'o1' })).code, 409);
   await ctx.world.redis.del('mintlock:o1');
-  assert.equal((await call(ctx.oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1' })).code, 200);
+  assert.equal((await call(ctx.oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true })).code, 200);
   assert.equal((await readOrder(ctx.world)).status, 'minted');
   assert.equal(await ctx.world.redis.get('mint_count:supporter'), '1');
 });

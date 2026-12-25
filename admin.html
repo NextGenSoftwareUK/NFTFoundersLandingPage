@@ -452,7 +452,7 @@ async function loadData() {
   }
 }
 
-function render({ testMode, mintCounts, limits, waitlist, orders }) {
+function render({ testMode, cluster, mintCounts, limits, waitlist, orders }) {
   currentOverrides = waitlist.overrides || {};
   currentWaitlistEmails = (waitlist.emails || []).map(e => e.toLowerCase());
   const total     = mintCounts.genesis + mintCounts.core + mintCounts.supporter;
@@ -532,7 +532,7 @@ function render({ testMode, mintCounts, limits, waitlist, orders }) {
           </tr>
         </thead>
         <tbody>
-          ${AdminRender.renderOrderRows(orders, fmt)}
+          ${AdminRender.renderOrderRows(orders, fmt, undefined, cluster)}
         </tbody>
       </table>
     </div>
@@ -589,7 +589,7 @@ document.getElementById('main-content').addEventListener('click', (ev) => {
   if (action === 'toggle-detail') toggleDetail(id);
   else if (action === 'delete-order') deleteOrder(id, place);
   else if (action === 'mark-minted') markMinted(id);
-  else if (action === 'retry-mint') retryMint(id);
+  else if (action === 'retry-mint') retryMint(id, t);
   else if (action === 'mint-paid') mintPaid(id, t);
   else if (action === 'copy-emails') copyEmails(JSON.parse(emails));
   else if (action === 'override') openOverrideModal(email);
@@ -842,11 +842,18 @@ async function markMinted(orderId) {
 }
 
 // The NFT does not exist on chain: send the mint again. The server takes the same lock as a buyer's mint.
-async function retryMint(orderId) {
+async function retryMint(orderId, button) {
+  const status = document.getElementById('retry-status-' + orderId);
+  if (document.getElementById('retry-checked-' + orderId).checked !== true) {
+    status.textContent = 'Check the buyer\'s wallet and tick the box first.';
+    return;
+  }
   if (!confirm(`Retry the mint for order ${orderId}?\n\nA second mint request is sent. Check first that the first one did not create the NFT, or the buyer gets two. It can take several minutes.`)) return;
+  if (button) { button.disabled = true; button.textContent = 'RETRYING… UP TO 5 MINUTES'; }
+  status.textContent = 'Sending the mint again and waiting for the result…';
   try {
     const res = await fetch('/api/oasis', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: sessionPw, action: 'retry-mint', orderId }) });
+      body: JSON.stringify({ password: sessionPw, action: 'retry-mint', orderId, walletChecked: true }) });
     const data = await res.json().catch(() => ({}));
     if (res.status === 202) alert('The result is still unknown. Check the wallet on chain, then mark it minted or retry again.');
     else if (!res.ok) throw orderActionError(data, 'Retry failed');
