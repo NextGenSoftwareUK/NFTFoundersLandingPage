@@ -174,7 +174,7 @@ test('admin: a mint_unknown order has mark-minted and retry-mint actions, other 
 
 test('admin: the mark-minted and retry-mint actions reach the server with the admin password', () => {
   assert.match(ADMIN, /action === 'mark-minted'\) markMinted\(id\)/);
-  assert.match(ADMIN, /action === 'retry-mint'\) retryMint\(id\)/);
+  assert.match(ADMIN, /action === 'retry-mint'\) retryMint\(id, t\)/);
   assert.match(ADMIN, /action: 'mark-minted'/);
   assert.match(ADMIN, /fetch\('\/api\/oasis'[\s\S]*?action: 'retry-mint'/);
 });
@@ -287,11 +287,12 @@ test('admin: the delete buttons send the chosen place, and a refused delete says
 
 test('admin: a retry refused for the wait tells the admin until when', async () => {
   const retryAfter = Date.UTC(2026, 0, 1, 12, 15, 0);
-  const { ctx, w } = loadAdmin({
+  const { ctx, byId, w } = loadAdmin({
     respond: (url) => (url === '/api/oasis'
       ? reply(409, { error: 'A mint may still be running at OASIS.', retryAfter })
       : reply(500, {}))
   });
+  byId('retry-checked-u1').checked = true;
   await ctx.retryMint('u1');
   assert.equal(w.alerts.length, 1, JSON.stringify(w.alerts));
   assert.match(w.alerts[0], /Wait until/);

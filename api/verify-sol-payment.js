@@ -1,3 +1,4 @@
+const { guardRoute } = require('../lib/testCopy');
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, solanaCluster } = require('../lib/serverConfig');
 const { verifySolOrderPayment } = require('../lib/payments');
@@ -24,5 +25,5 @@ function createHandler(deps = {}) {
   };
 }
 
-module.exports = createHandler();
+module.exports = guardRoute(createHandler());
 module.exports.createHandler = createHandler;

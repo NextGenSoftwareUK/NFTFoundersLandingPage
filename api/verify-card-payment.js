@@ -1,3 +1,4 @@
+const { guardRoute } = require('../lib/testCopy');
 const { getRedis } = require('../lib/redisClient');
 const { keyPrefix, stripeSecretKey } = require('../lib/serverConfig');
 const { verifyCardPayment } = require('../lib/payments');
@@ -22,5 +23,5 @@ function createHandler(deps = {}) {
   };
 }
 
-module.exports = createHandler();
+module.exports = guardRoute(createHandler());
 module.exports.createHandler = createHandler;

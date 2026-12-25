@@ -1,3 +1,4 @@
+const { guardRoute, mailFetch } = require('../lib/testCopy');
 const crypto = require("crypto");
 const { getRedis } = require("../lib/redisClient");
 const { adminRefusal } = require("../lib/adminAuth");
@@ -15,7 +16,7 @@ const P = TEST_MODE ? 'test:' : '';
 async function resendWithRetry(payload, maxAttempts = 3) {
   let lastErr;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await mailFetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.RESEND_API_KEY}` },
       body: JSON.stringify(payload)
@@ -185,7 +186,7 @@ function ownerNotice({ order, tier, isEarlyBird, testMode }) {
 }
 
 // The client sends only { orderId }. Tier, metadata, quantity, chain and recipient come from the paid order.
-// The admin retry sends { action: 'retry-mint', password, orderId } for an order whose mint outcome is unknown.
+// The admin retry sends { action: 'retry-mint', password, orderId, walletChecked: true } for an order whose mint outcome is unknown.
 async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
@@ -196,6 +197,9 @@ async function handler(req, res) {
       if (body.action !== 'retry-mint') return res.status(400).json({ error: 'Unknown action' });
       const refusal = adminRefusal(body.password);
       if (refusal) return res.status(refusal.status).json(refusal.body);
+      if (body.walletChecked !== true) {
+        return res.status(400).json({ error: "Check the buyer's wallet and the OASIS minting wallet, and confirm both, before retrying the mint." });
+      }
       retryUnknown = true;
     }
     const redis = await getRedis();
@@ -366,4 +370,4 @@ async function handler(req, res) {
   }
 }
 
-module.exports = handler;
+module.exports = guardRoute(handler);

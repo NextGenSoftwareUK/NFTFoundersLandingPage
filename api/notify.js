@@ -1,10 +1,11 @@
+const { guardRoute, mailFetch } = require('../lib/testCopy');
 const { getRedis } = require("../lib/redisClient");
 const { escapeHtml } = require("../lib/escapeHtml");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
   const { email, tier } = req.body;
@@ -23,7 +24,7 @@ module.exports = async function handler(req, res) {
     console.log('[notify] sending to:', notifyTo, '| from:', process.env.EMAIL_FROM, '| RESEND_API_KEY set:', !!process.env.RESEND_API_KEY);
     if (!notifyTo.length) throw new Error('OWNER_NOTIFICATION_EMAIL env var not set');
 
-    const response = await fetch('https://api.resend.com/emails', {
+    const response = await mailFetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -56,3 +57,5 @@ module.exports = async function handler(req, res) {
     return res.status(500).json({ error: 'Failed to send notification' });
   }
 }
+
+module.exports = guardRoute(handler);

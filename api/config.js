@@ -1,9 +1,11 @@
+const { guardRoute } = require('../lib/testCopy');
 const { SALES_PAUSED } = require('../lib/sales');
 const { mintAccountReady } = require('../lib/mintAccount');
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
 const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 const { sendOrderConfirmation } = require('../lib/confirmationEmail');
+const { solanaCluster } = require('../lib/serverConfig');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -43,7 +45,7 @@ async function loadOrders(redis, keys) {
   return orders;
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   let redis;
   try { redis = await getRedis(); } catch (e) {
@@ -191,6 +193,7 @@ module.exports = async function handler(req, res) {
 
     return res.json({
       testMode: TEST_MODE,
+      cluster: solanaCluster(),
       namespace: RP.replace(/:$/, '') || 'live',
       mintCounts,
       limits: MINT_LIMITS,
@@ -234,3 +237,5 @@ module.exports = async function handler(req, res) {
     mintLimits: MINT_LIMITS,
   });
 }
+
+module.exports = guardRoute(handler);
