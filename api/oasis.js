@@ -9,6 +9,7 @@ const { escapeHtml } = require("../lib/escapeHtml");
 const { safeMessage } = require("../lib/mask");
 const { mailOwner } = require("../lib/ownerMail");
 const { sendOrderConfirmation } = require("../lib/confirmationEmail");
+const { sendOrQueue } = require("../lib/mailQueue");
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : '';
@@ -346,9 +347,19 @@ async function handler(req, res) {
           try {
             await sendOrderConfirmation({
               redis, prefix: P, order, testMode, earlyBird: state.isEarlyBird,
-              send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail })
+              send: (mail) => sendOrQueue({ from: process.env.EMAIL_FROM, ...mail }, { getRedis, prefix: P, tag: 'oasis' })
             });
-          } catch (e) { console.warn('[oasis] confirmation email error (non-fatal):', e.message); }
+          } catch (e) {
+            console.warn('[oasis] confirmation email error (non-fatal):', e.message);
+            try {
+              await mailOwner({
+                send: (mail) => resendWithRetry({ from: process.env.EMAIL_FROM, ...mail }),
+                subject: `Founder confirmation email not sent yet${testMode ? ' (test)' : ''}`,
+                html: `<p>The confirmation email for order ${escapeHtml(order.orderId)} failed.</p>` +
+                  `<p>${e.queued ? 'It is queued and will be retried.' : 'It could not be queued: resend it from the order.'}</p>`
+              });
+            } catch (told) { console.warn('[oasis] owner notification error (non-fatal):', told.message); }
+          }
 
           return {
             earlyBird: state.isEarlyBird,

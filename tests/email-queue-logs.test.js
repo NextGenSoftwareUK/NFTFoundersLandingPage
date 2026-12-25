@@ -25,7 +25,7 @@ for (const [name, attempts, ok, expected] of [
     const world = makeWorld();
     const queue = [];
     Object.assign(world.redis, { lPush: async (k, v) => { queue.unshift(v); }, rPop: async () => queue.pop() ?? null, lLen: async () => queue.length });
-    await world.redis.lPush('email-queue', JSON.stringify({ payload: { from: 'shop@example.test', to: TO, subject: 'Your order' }, attempts }));
+    await world.redis.lPush('email-queue', JSON.stringify({ payload: { from: 'shop@example.test', to: TO, subject: 'Your order' }, queuedAt: Date.now(), attempts }));
     global.fetch = async () => ({ ok, status: ok ? 200 : 422, text: async () => `cannot deliver to ${TO}` });
     const logs = [];
     console.log = console.warn = console.error = (...args) => logs.push(args.join(' '));

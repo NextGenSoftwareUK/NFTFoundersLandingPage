@@ -23,7 +23,7 @@ function setup({ queue, cron, outcomes = [], entries = 1 } = {}) {
   if (cron) process.env.CRON_SECRET = cron;
   const world = makeWorld();
   const list = [];
-  for (let i = 0; i < entries; i++) list.push(JSON.stringify({ payload: { to: 'a@example.test', subject: `m${i}` }, queuedAt: i, attempts: 0 }));
+  for (let i = 0; i < entries; i++) list.push(JSON.stringify({ payload: { to: 'a@example.test', subject: `m${i}` }, queuedAt: Date.now() - 1000 + i, attempts: 0 }));
   world.redis.lPush = async (k, v) => list.unshift(v);
   world.redis.rPop = async () => list.pop() ?? null;
   world.redis.lLen = async () => list.length;

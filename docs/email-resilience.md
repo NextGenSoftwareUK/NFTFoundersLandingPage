@@ -12,7 +12,7 @@ All Resend API calls retry automatically up to 3 times before failing. If all re
 `sendConfirmationEmail()` in `index.html` retries the `/api/sendEmail` fetch up to 3 times with a 3s/6s backoff before giving up silently (non-fatal — the success overlay is already shown).
 
 ### Server-side (all Resend calls)
-`resendWithRetry()` in `api/sendEmail.js` and `api/oasis.js` retries each Resend API call up to 3 times with a 2s/4s backoff. If all 3 attempts fail, `sendEmail.js` pushes the payload to the Redis queue (see below). The owner notification in `oasis.js` is non-fatal and does not queue on failure.
+Sends are retried up to 3 times with a 2s/4s backoff. A failed send from `api/sendEmail.js`, and a failed buyer confirmation after a mint in `api/oasis.js`, goes to the Redis queue (`lib/mailQueue.js`, see below); for the confirmation the owner is also told. Owner notifications are non-fatal and are not queued.
 
 ### Admin mark-minted (order whose mint outcome was unknown)
 When an admin marks such an order minted in `admin.html`, `api/config.js` sends the buyer the same confirmation as a public mint, through `sendOrderConfirmation()` in `lib/confirmationEmail.js` (one Resend request, not queued). The answer carries `confirmation: 'sent' | 'no-email' | 'failed'`, and the admin page shows an alert on `'failed'`: then use the manual resend endpoint below. A successful admin retry-mint sends the confirmation like any public mint.
@@ -33,7 +33,9 @@ Each entry is a JSON object:
 }
 ```
 
-Emails stay in the queue until successfully sent or until they exceed **10 attempts**, at which point they are dropped with a console error.
+Each run tries each queued email once. It stays in the queue until sent or until it exceeds **10 attempts**, at which point it is dropped with a console error. An email queued more than **24 hours** ago (or with no date) is never sent: it moves to `email-queue-held`, which expires after 30 days, and the run's answer counts it as `held`. If a buyer still needs it, use resend confirmation below.
+
+The payment check (`/api/reconcile-orders`) requires `Authorization: Bearer <CRON_SECRET>` only when `CRON_SECRET` is set.
 
 ### Vercel Cron
 
