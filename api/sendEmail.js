@@ -294,7 +294,10 @@ async function handleResendActivation(req, res) {
   const caller = String(req.headers['x-real-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || 'unknown').trim();
   const callerKey = `${P}resend-activation-caller:${crypto.createHash('sha256').update(caller).digest('hex')}`;
   await redisClient.set(callerKey, '0', { NX: true, EX: 600 });
-  if ((await redisClient.incr(callerKey)) > 10) {
+  const calls = await redisClient.incr(callerKey);
+  // A count of 1 here means the key expired after the set above, so it needs its expiry again.
+  if (calls === 1) await redisClient.expire(callerKey, 600);
+  if (calls > 10) {
     return res.status(429).json({ error: 'Too many requests. Please try again in a few minutes.' });
   }
   const isShopAvatar = await shopAvatar(redisClient, email);

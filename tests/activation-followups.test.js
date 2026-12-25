@@ -74,6 +74,15 @@ test('a caller is limited before any order is read, and other callers are not af
   assert.equal((await ask(BUYER, '192.0.2.2')).code, 200);
 });
 
+test('a caller count recreated after expiring still expires', async () => {
+  const { world, ask } = await setup();
+  const incr = world.redis.incr.bind(world.redis);
+  world.redis.incr = async (k) => { await world.redis.del(k); return incr(k); };
+  await ask('someone@example.test');
+  const key = [...world.redis.m.keys()].find((k) => k.startsWith('resend-activation-caller:'));
+  assert.equal(await world.redis.ttl(key), 600);
+});
+
 test('held emails are counted in the log', async () => {
   const { world, handler, state } = await setup();
   const queue = [];
