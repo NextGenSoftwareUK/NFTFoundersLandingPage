@@ -242,4 +242,4 @@ Each minted order is reported to OASIS (`POST /api/founders/sales`: order id, mi
 |---|---|
 | `OASIS_SHOP_KEY_LIVE` / `OASIS_SHOP_KEY_TEST` | Shared secret sent as `X-OASIS-Shop-Key`, at least 32 bytes, the same value as the OASIS setting `MintLimits.Founders.ShopKey`. Unset: nothing is sent and sales wait. |
 
-The payment check job sends any sale that has not been accepted yet, including sales made before the key was set. A minted order with no stored mint address is counted in the log and not sent. `sale_reported:<orderId>` marks an accepted sale.
+The payment check job sends any sale that has not been accepted yet, including sales made before the key was set. For a minted order with no stored mint address it reads the address from the order's mint transaction; if that is not clear, the owner is emailed and the address can be set on the admin page. The owner is also emailed once about a refused sale, and deleting an unsent order needs a confirmation. Set the live key for Vercel Production only, different from the test key. `sale_reported:<orderId>` marks an accepted sale.

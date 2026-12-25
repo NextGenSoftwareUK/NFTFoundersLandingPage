@@ -163,3 +163,17 @@ test('a mint keeps the mint address on the order and reports the sale; a failed 
     }
   }
 });
+
+test('a retry that mints again with no address drops the earlier address; an admin can enter one', async () => {
+  const mintAddress = 'So11111111111111111111111111111111111111112';
+  const world = makeWorld();
+  world.mintReply = reply('NEWTX', 'SENDTX');
+  const { oasis, config } = await setup(world);
+  const past = Date.now() - (MINT_LOCK_TTL_SECONDS + 1) * 1000;
+  await world.redis.set('order:o1', JSON.stringify({ ...paidOrder(), status: 'mint_unknown', mintAddress, mintUnknownAt: past }));
+  assert.equal((await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true })).code, 200);
+  assert.equal((await readOrder(world)).mintAddress, undefined);
+  assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress: 'bad' })).code, 400);
+  assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress })).code, 200);
+  assert.equal((await readOrder(world)).mintAddress, mintAddress);
+});

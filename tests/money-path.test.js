@@ -447,7 +447,7 @@ test('a paid or minted order is still deleted without a choice, and its count is
   assert.equal((await deleteOrder(config)).code, 200);
   assert.equal(await world.redis.get('order:o1'), null);
   await world.redis.set('order:o1', JSON.stringify(paidOrder({ status: 'minted', used: true })));
-  assert.equal((await deleteOrder(config, { place: 'release' })).code, 200);
+  assert.equal((await deleteOrder(config, { place: 'release', confirmUnreported: true })).code, 200);
   assert.equal(await world.redis.get('mint_count:supporter'), '3');
   assert.equal((await deleteOrder(config)).code, 404);
 });

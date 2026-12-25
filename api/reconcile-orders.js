@@ -28,7 +28,10 @@ function createHandler(deps = {}) {
       if (out.settled || out.told) console.log('[reconcile] settled:', out.settled, 'owner told:', out.told);
       // Sales that could not be reported when they were minted.
       try {
-        await reportPendingSales({ redis, prefix, env, fetchImpl: deps.fetchImpl, now: deps.now });
+        await reportPendingSales({
+          redis, prefix, env, fetchImpl: deps.fetchImpl, now: deps.now, tell: deps.mailOwner,
+          connectionFor: deps.historyFor
+        });
       } catch (e) {
         console.warn('[sale] retry failed:', e.message);
       }
