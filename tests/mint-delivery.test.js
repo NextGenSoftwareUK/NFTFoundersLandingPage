@@ -173,7 +173,8 @@ test('a retry that mints again with no address drops the earlier address; an adm
   await world.redis.set('order:o1', JSON.stringify({ ...paidOrder(), status: 'mint_unknown', mintAddress, mintUnknownAt: past }));
   assert.equal((await call(oasis, { action: 'retry-mint', password: ADMIN, orderId: 'o1', walletChecked: true })).code, 200);
   assert.equal((await readOrder(world)).mintAddress, undefined);
+  await world.redis.del('mintlock:o1'); // held for a while after a mint
   assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress: 'bad' })).code, 400);
-  assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress })).code, 200);
+  assert.equal((await call(config, { action: 'set-mint-address', password: ADMIN, orderId: 'o1', mintAddress, confirmed: true })).code, 200);
   assert.equal((await readOrder(world)).mintAddress, mintAddress);
 });

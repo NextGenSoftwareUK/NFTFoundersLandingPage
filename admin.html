@@ -852,9 +852,15 @@ async function setMintAddress(orderId) {
   const mintAddress = prompt(`Mint address of the NFT for order ${orderId} (read it from its mint transaction on chain):`);
   if (!mintAddress || !mintAddress.trim()) return;
   try {
-    const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: sessionPw, action: 'set-mint-address', orderId, mintAddress: mintAddress.trim() }) });
-    const data = await res.json().catch(() => ({}));
+    const send = (extra) => fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: sessionPw, action: 'set-mint-address', orderId, mintAddress: mintAddress.trim(), ...extra }) });
+    let res = await send();
+    let data = await res.json().catch(() => ({}));
+    if (data.confirmAddress) {
+      if (!confirm(`${data.error}\n\nA wrong address gives the allowance to the wrong NFT. Save ${mintAddress.trim()} anyway?`)) return;
+      res = await send({ confirmed: true });
+      data = await res.json().catch(() => ({}));
+    }
     if (!res.ok) throw orderActionError(data, 'Saving the mint address failed');
     await loadData();
   } catch(e) { alert('Error: ' + e.message); }

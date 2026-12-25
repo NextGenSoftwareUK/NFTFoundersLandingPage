@@ -2,8 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const H = require('./helpers');
-const { reportSale, reportPendingSales } = require('../lib/saleReport');
-const { markOrderMinted, deleteOrder } = require('../lib/mint');
+const { reportSale, reportPendingSales, mintCreatedBy } = require('../lib/saleReport');
+const { markOrderMinted, deleteOrder, setMintAddress } = require('../lib/mint');
 
 const MINT = 'So11111111111111111111111111111111111111112';
 const ENV = { OASIS_API_URL_LIVE: 'https://oasis.invalid/', OASIS_SHOP_KEY_LIVE: 'k'.repeat(40) };
@@ -99,7 +99,7 @@ test('an old order with only its mint transaction is reported; an unclear transa
 });
 
 test('a transaction that cannot be read yet is tried again without telling anyone', async () => {
-  const redis = await seed(order({ mintAddress: undefined, mintTx: 'T' }));
+  const redis = await seed(order({ mintAddress: undefined, mintTx: 'T', mintedAt: Date.now() }));
   const told = [];
   await reportPendingSales({
     redis, prefix: '', env: ENV, fetchImpl: net().fetchImpl, tell: async (mail) => told.push(mail),
@@ -133,4 +133,41 @@ test('deleting a minted order whose sale was not accepted needs a confirmation',
   await redis.set('order:o1', JSON.stringify(order()));
   await redis.set('sale_reported:o1', '1');
   assert.equal((await deleteOrder({ redis, prefix: '', orderId: 'o1' })).status, 200);
+});
+
+test('an entered address must match a clear mint transaction; otherwise it needs a confirmation', async () => {
+  const other = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+  const set = async (found, mintAddress, confirmed) => {
+    const redis = await seed(order({ mintAddress: undefined, mintTx: 'T' }));
+    const out = await setMintAddress({
+      redis, prefix: '', orderId: 'o1', mintAddress, confirmed,
+      connection: () => ({ getParsedTransaction: async () => { if (found instanceof Error) throw found; return found; } })
+    });
+    assert.equal(await redis.get('mintlock:o1'), null);
+    return { out, saved: JSON.parse(await redis.get('order:o1')).mintAddress };
+  };
+  assert.equal((await set(tx(MINT), MINT)).saved, MINT);
+  assert.equal((await set(tx(MINT), other, true)).saved, undefined);
+  const unread = await set(new Error('down'), other);
+  assert.equal(unread.out.body.confirmAddress, true);
+  assert.equal(unread.saved, undefined);
+  assert.equal((await set(new Error('down'), other, true)).saved, other);
+});
+
+test('a chain read that hangs is given up', async () => {
+  assert.equal(await mintCreatedBy({ getParsedTransaction: () => new Promise(() => {}) }, 'T', 20), undefined);
+});
+
+test('a transaction still unreadable after a day is told to the owner once', async () => {
+  const redis = await seed(order({ mintAddress: undefined, mintTx: 'T', mintedAt: 1000 }));
+  const told = [];
+  const run = (now) => reportPendingSales({
+    redis, prefix: '', env: ENV, fetchImpl: net().fetchImpl, now: () => now, tell: async (mail) => told.push(mail),
+    connectionFor: () => ({ getParsedTransaction: async () => null })
+  });
+  await run(2000);
+  assert.equal(told.length, 0);
+  await run(1000 + 24 * 60 * 60 * 1000);
+  await run(1000 + 25 * 60 * 60 * 1000);
+  assert.equal(told.length, 1);
 });

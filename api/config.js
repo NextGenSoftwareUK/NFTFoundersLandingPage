@@ -3,11 +3,10 @@ const { SALES_PAUSED } = require('../lib/sales');
 const { mintAccountReady } = require('../lib/mintAccount');
 const { getRedis } = require('../lib/redisClient');
 const { adminRefusal } = require('../lib/adminAuth');
-const { markOrderMinted, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
+const { markOrderMinted, setMintAddress, deleteOrder, retryNotBefore, UNKNOWN_STATES } = require('../lib/mint');
 const { sendOrderConfirmation } = require('../lib/confirmationEmail');
 const { solanaCluster } = require('../lib/serverConfig');
-const { reportSale, reportedKey, ADDRESS } = require('../lib/saleReport');
-const { loadOrder } = require('../lib/payments');
+const { reportSale, ADDRESS } = require('../lib/saleReport');
 
 const TEST_MODE = process.env.TEST_MODE === 'true';
 const P = TEST_MODE ? 'test:' : ''; // key prefix — keeps dev/live data separate in same Redis
@@ -137,18 +136,16 @@ async function handler(req, res) {
 
     // For a minted order whose address could not be found: the admin reads it from the chain and enters it.
     if (action === 'set-mint-address') {
-      const { orderId, mintAddress } = req.body;
+      const { orderId, mintAddress, confirmed } = req.body;
       if (!orderId || typeof mintAddress !== 'string' || !ADDRESS.test(mintAddress)) {
         return res.status(400).json({ error: 'orderId and a mint address are required' });
       }
-      const order = await loadOrder(redis, P, orderId);
-      if (!order) return res.status(404).json({ error: 'Order not found' });
-      if (order.status !== 'minted') return res.status(409).json({ error: 'Only a minted order has a mint address' });
-      if (await redis.get(reportedKey(P, orderId))) return res.status(409).json({ error: 'OASIS already has this sale' });
-      order.mintAddress = mintAddress;
-      delete order.saleNeedsMintAddress;
-      await redis.set(`${P}order:${orderId}`, JSON.stringify(order));
-      return res.json({ success: true, sale: await reportSale({ redis, prefix: P, order }) });
+      const out = await setMintAddress({
+        redis, prefix: P, orderId, mintAddress, confirmed: confirmed === true,
+        connection: () => require('../lib/verifySolTx').solHistoryConnection(solanaCluster())
+      });
+      if (out.status === 200) out.body.sale = await reportSale({ redis, prefix: P, order: out.order });
+      return res.status(out.status).json(out.body);
     }
 
     if (action === 'delete-order') {
