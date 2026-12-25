@@ -22,8 +22,7 @@ async function resendWithRetry(payload, maxAttempts = 3) {
       body: JSON.stringify(payload)
     });
     if (res.ok) return res;
-    const body = await res.text();
-    lastErr = `Resend error (${res.status}): ${body}`;
+    lastErr = `Resend error (${res.status})`;
     console.warn(`[oasis] Resend attempt ${attempt} failed: ${lastErr}`);
     if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 2000 * attempt));
   }
@@ -243,7 +242,7 @@ async function handler(req, res) {
                     verificationToken = reg.verificationToken;
                     if (verificationToken) {
                       try { await verifyAvatarEmail(oasis, verificationToken); } catch (verifyErr) {
-                        console.log('[oasis] email verify failed (non-fatal):', verifyErr.message);
+                        console.log('[oasis] email verify failed (non-fatal):', safeMessage(verifyErr));
                       }
                     }
                     break;
@@ -254,7 +253,7 @@ async function handler(req, res) {
                 }
               }
             } catch (avatarErr) {
-              console.log('[oasis] avatar resolution failed (non-fatal):', avatarErr?.message || avatarErr);
+              console.log('[oasis] avatar resolution failed (non-fatal):', safeMessage(avatarErr));
               state.avatarProvision.warning = `Avatar resolution failed: ${avatarErr?.message || avatarErr}`;
             }
           }
@@ -365,7 +364,7 @@ async function handler(req, res) {
 
     return res.status(out.status).json(out.body);
   } catch (e) {
-    console.error('OASIS handler error:', e);
+    console.error('OASIS handler error:', safeMessage(e));
     return res.status(500).json({ error: 'Something went wrong. If you have paid, your payment is safe; please contact support.' });
   }
 }
